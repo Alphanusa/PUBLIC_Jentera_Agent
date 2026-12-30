@@ -5,6 +5,7 @@ Bagian Jentera yang dipasang di server:
 - `install.sh`: template script instalasi yang dijalankan user dengan `curl ... | sudo bash`. Bisa juga mencabut satu atau semua Jentera dari server.
 - `cmd/jentera-sudo`: menjalankan satu command sebagai root setelah user menyetujuinya di Jentera.
 - `izin`: protokol dan tanda tangan izin. Backend Jentera bisa memakai package yang sama.
+- `windows`: package untuk mengendalikan PC Windows, dipakai aplikasi desktop Jentera. Lihat [windows/README.md](windows/README.md).
 
 Statusnya masih uji coba. Rancangan, hasil uji dan batasannya ada di [docs/uji-coba.md](docs/uji-coba.md).
 
