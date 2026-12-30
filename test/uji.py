@@ -403,8 +403,9 @@ def main():
             sh(*build, str(ROOT / "test"))
             uji = Uji(version, share)
             tools = ("cd /jentera && rm -f login* penyusup* requests.log && ./jentera-tiruan keys && "
-                     "ssh-keygen -qt ed25519 -N '' -C jentera -f login && ssh-keygen -qt ed25519 -N '' -C penyusup -f penyusup && "
-                     "echo izinkan > mode")
+                     "ssh-keygen -qt ed25519 -N '' -C jentera -f login && ssh-keygen -qt ed25519 -N '' -C penyusup -f penyusup")
+            # Ditulis dari host, supaya user bukan root bisa mengubahnya selama uji.
+            uji.mode("izinkan")
             sh("docker", "run", "--rm", "--network", "none", "-v", f"{share}:/jentera", uji.image, "sh", "-c", tools)
             try:
                 if part != "systemd":
