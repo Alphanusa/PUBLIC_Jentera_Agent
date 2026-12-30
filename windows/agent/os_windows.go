@@ -164,8 +164,9 @@ func shell(env []string) []string {
 }
 
 // scriptEnd meneruskan kegagalan command terakhir, seperti sh. Tanpa ini, exit code dari
-// -File tetap 0 walaupun, misalnya, "npm test" gagal.
-const scriptEnd = "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\r\n"
+// -File tetap 0 walaupun, misalnya, "npm test" gagal. "npm test 2>&1" yang berhasil juga
+// membuat $? menjadi false kalau ada tulisan di stderr, jadi error itu tidak dihitung.
+const scriptEnd = "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; if ($Error[0].FullyQualifiedErrorId -notlike 'NativeCommandError*') { exit 1 } }\r\n"
 
 // scriptArgv menyimpan teks PowerShell ke file sementara. Lewat command line, panjangnya
 // terbatas dan error-nya keluar sebagai XML.

@@ -466,11 +466,13 @@ func TestRun(t *testing.T) {
 			t.Errorf("%q %q %d", out, stderr, code)
 		}
 		for script, want := range map[string]int{
-			"cmd /c exit 3":                3,
-			"cmd /c exit 3; 'lanjut'":      0,
-			"Get-Item C:\\tidak-ada":       1,
-			"throw 'x'":                    1,
-			"'selesai' # tanpa baris baru": 0,
+			"cmd /c exit 3":                            3,
+			"cmd /c exit 3; 'lanjut'":                  0,
+			"Get-Item C:\\tidak-ada":                   1,
+			`cmd /c "echo catatan 1>&2" 2>&1`:          0,
+			`cmd /c "echo catatan 1>&2 & exit 4" 2>&1`: 4,
+			"throw 'x'":                                1,
+			"'selesai' # tanpa baris baru":             0,
 		} {
 			if _, _, code := j.exec("jentera-run", map[string]any{"script": script}, ""); code != want {
 				t.Errorf("%s: %d, seharusnya %d", script, code, want)
