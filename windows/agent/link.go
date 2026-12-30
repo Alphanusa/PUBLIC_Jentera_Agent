@@ -23,7 +23,6 @@ const (
 	pingEvery        = 30 * time.Second
 	pingTimeout      = 15 * time.Second
 	maxRetryDelay    = time.Minute
-	slowRetryDelay   = 5 * time.Minute
 )
 
 // Close code dari Jentera.
@@ -127,7 +126,7 @@ const (
 type verdict struct {
 	status  string // StatusDisconnected berarti dicoba lagi
 	reason  string
-	slow    bool // jangan sering mencoba
+	slow    bool // langsung pakai jeda terpanjang
 	reached bool // sempat tersambung
 }
 
@@ -153,7 +152,7 @@ func (a *Agent) run(ctx context.Context, l *link) {
 		}
 		wait := delay + rand.N(delay/2)
 		if v.slow {
-			wait = slowRetryDelay
+			wait = maxRetryDelay
 		}
 		delay = min(delay*2, maxRetryDelay)
 		select {

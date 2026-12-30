@@ -393,6 +393,8 @@ func TestRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	j.conn()
+	j.reject(0, "", closeDisabled)
+	eventually(t, "dinonaktifkan", func() bool { l := p.Links()[0]; return l.Status == StatusDisconnected && l.Reason == reasonDisabled })
 }
 
 func TestOnlyOwnJentera(t *testing.T) {
