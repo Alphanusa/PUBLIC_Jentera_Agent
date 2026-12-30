@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/alphanusa/public_jentera_agent/izin"
 )
@@ -59,14 +60,19 @@ func serve() {
 		script := string(read("install.sh"))
 		w.Write([]byte(strings.NewReplacer(
 			"@@USER@@", r.PathValue("user"),
-			"@@LOGIN_KEY@@", strings.TrimSpace(string(read("login.pub"))),
+			"@@LOGIN_KEY@@", text("login.pub"),
 			"@@PERMIT_KEY@@", string(read("izin.pub")),
 			"@@SERVER_ID@@", "server-uji",
-			"@@VERSION@@", "0.1.0",
+			"@@VERSION@@", text("versi"),
+			"@@JENTERA_ID@@", text("id"),
+			"@@JENTERA_NAME@@", "Jentera "+text("id"),
 			"@@DOWNLOAD_URL@@", "http://"+r.Host+"/bin/jentera-sudo",
 			"@@SHA256_AMD64@@", sum("jentera-sudo-amd64"),
 			"@@SHA256_ARM64@@", sum("jentera-sudo-arm64"),
 		).Replace(script)))
+	})
+	http.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(dir, "install.sh"))
 	})
 	http.HandleFunc("GET /bin/{name}", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := os.Stat(filepath.Join(dir, "rusak")); err == nil {
@@ -104,7 +110,7 @@ func relay() {
 			logFile.Write(append(line, '\n'))
 
 			reply := izin.Reply{Approve: true, Signature: izin.Sign(key, line)}
-			switch mode := strings.TrimSpace(string(read("mode"))); mode {
+			switch mode := text("mode"); mode {
 			case "izinkan":
 				check(os.WriteFile(filepath.Join(dir, "last.sig"), []byte(reply.Signature), 0o600))
 			case "tolak":
@@ -125,6 +131,8 @@ func relay() {
 				changed, err := json.Marshal(req)
 				check(err)
 				reply.Signature = izin.Sign(key, changed)
+			case "tunda":
+				time.Sleep(4 * time.Second)
 			case "diam":
 				conn.Read(make([]byte, 1)) // sampai server menutup koneksi
 				return
@@ -156,6 +164,10 @@ func read(name string) []byte {
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	check(err)
 	return data
+}
+
+func text(name string) string {
+	return strings.TrimSpace(string(read(name)))
 }
 
 func sum(name string) string {

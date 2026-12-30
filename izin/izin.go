@@ -17,9 +17,15 @@ import (
 const context = "jentera-izin-sudo-v1\n"
 
 // Request berisi semua hal yang menentukan apa yang akan dijalankan.
+//
+// Satu server bisa dipakai beberapa Jentera dengan versi berbeda, sedangkan
+// jentera-sudo yang dipakai bersama adalah yang terbaru. Karena itu, field hanya
+// boleh ditambah, tidak dihapus atau diubah artinya, dan Jentera harus mengabaikan
+// field yang belum dikenalnya.
 type Request struct {
+	JenteraID string   `json:"jentera_id"` // Jentera yang dimintai izin
 	Nonce     string   `json:"nonce"`      // acak untuk setiap pemanggilan, membuat izin sekali pakai
-	ServerID  string   `json:"server_id"`  // dari /etc/jentera/server-id
+	ServerID  string   `json:"server_id"`  // dari /etc/jentera/ID/server-id
 	User      string   `json:"user"`       // user OS yang meminta
 	Exe       string   `json:"exe"`        // program yang dijalankan, symlink sudah diurai
 	Argv      []string `json:"argv"`       // command persis seperti yang diketik
