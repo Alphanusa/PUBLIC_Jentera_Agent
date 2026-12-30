@@ -1,3 +1,20 @@
+# Jentera Agent
+
+Bagian Jentera yang dipasang di server:
+
+- `install.sh`: template script instalasi yang dijalankan user dengan `curl ... | sudo bash`.
+- `cmd/jentera-sudo`: menjalankan satu command sebagai root setelah user menyetujuinya di Jentera.
+- `izin`: protokol dan tanda tangan izin. Backend Jentera bisa memakai package yang sama.
+
+Statusnya masih uji coba. Rancangan, hasil uji dan batasannya ada di [docs/uji-coba.md](docs/uji-coba.md).
+
+```bash
+go test ./...       # protokol izin
+test/uji.py 24.04   # script dan izin sudo di container, butuh Docker
+```
+
+Sisa README ini menjelaskan starter pack Claude Code yang dipakai repo ini.
+
 # Vibe Code Starter Pack
 
 Folder `.claude/` siap pakai untuk Claude Code. Isinya membuat Claude:

@@ -1,0 +1,70 @@
+# Uji coba script instalasi dan izin sudo
+
+Tujuannya membuktikan bagian 6.9 dan 6.10 dari spesifikasi Jentera versi 2 sebelum aplikasinya dibangun. Semua uji berjalan di container dengan jaringan Docker internal, memakai kunci yang dibuat baru setiap kali berjalan.
+
+## Kesimpulan
+
+Rancangannya jalan di Ubuntu 22.04, 24.04 dan 26.04, termasuk dengan sudo-rs yang menjadi sudo bawaan 26.04. Ada beberapa bagian yang harus diubah dari spesifikasi supaya jalan atau aman, lihat [Perubahan dari spesifikasi](#perubahan-dari-spesifikasi).
+
+## Cara kerja izin
+
+1. Agent menjalankan `jentera-sudo -r "alasan" command argumen`.
+2. `jentera-sudo` memanggil dirinya sendiri lewat `sudo`. Aturan sudoers hanya mengizinkan program ini.
+3. Bagian root membuat permintaan berisi nonce acak, ID server, user, command persis, program yang akan dijalankan dan waktu kedaluwarsa.
+4. Permintaan dikirim ke `~/.jentera/izin.sock`. Jentera meneruskan socket ini lewat koneksi SSH-nya dengan `ssh -R`.
+5. Jentera menandatangani **byte permintaan itu persis seperti yang diterima** dengan kunci Ed25519.
+6. Bagian root memeriksa tanda tangan terhadap permintaan yang ia simpan sendiri, lalu menjalankan command.
+
+Izin yang dibuat untuk command, server atau pemanggilan lain tidak akan cocok dengan permintaan yang disimpan. Karena nonce-nya baru setiap kali, izin otomatis sekali pakai dan server tidak perlu menyimpan daftar izin yang sudah dipakai.
+
+"Selalu izinkan command persis ini" tidak menyimpan apa pun di server. Jentera menandatangani setiap pemanggilan secara otomatis, sehingga tombol darurat langsung menahannya.
+
+## Yang diuji
+
+Daftar lengkap ada di `test/uji.py`, dan setiap kasus mencetak `LULUS` atau `GAGAL`.
+
+| Kelompok | Isi |
+|---|---|
+| Instalasi | Unduhan terpotong, link sekali pakai, jawaban dari `/dev/tty`, bawaan tidak, tanpa terminal, file unduhan yang tidak cocok, kepemilikan file |
+| Izin yang sah | Jalan sebagai root, exit code, argumen dengan karakter khusus, pembatalan, izin permanen, tombol darurat |
+| Penolakan | Ditolak user, tanpa tanda tangan, kunci lain, command lain, server lain, izin dipakai ulang, kedaluwarsa, SSH putus |
+| Melewati batas | Mengubah file root, menambah key login, sudo langsung, mengganti program, PATH, stdin, environment, ulimit, terminal, symlink socket |
+| Instalasi ulang | Hasil sama, pengaturan dipertahankan, sudo dicabut, username lama, pengaturan SSH bentrok |
+| systemd | Pemasangan di server dengan systemd, lalu izin sudo setelah reboot |
+
+## Perubahan dari spesifikasi
+
+| Spesifikasi | Temuan | Yang dipakai |
+|---|---|---|
+| Socket diteruskan lewat SSH | OpenSSH menolak penerusan socket kalau `AllowTcpForwarding no` | `AllowTcpForwarding remote` dengan `PermitListen none`. Port TCP tetap tertutup di kedua arah |
+| Pengaturan di `sshd_config.d/jentera.conf` | Block `Match` lain yang dibaca lebih dulu akan menang | Nama file `00-jentera.conf`. Script memeriksa hasil akhirnya dengan `sshd -T`, lalu mengembalikan pengaturan lama kalau tidak berlaku |
+| Izin memuat command dan masa berlaku | Mencocokkan isi izin satu per satu rawan terlewat, dan jam server bisa berbeda dari jam Jentera | Tanda tangan atas seluruh permintaan. Batas waktu dihitung server dengan jam monotonik |
+| Izin terikat pada command persis | Command yang sama bisa berakibat lain lewat stdin, environment, folder kerja atau terminal | Stdin kosong, environment bersih, berjalan dari `/`, tanpa terminal |
+| Tidak dibahas | Agent bisa mengganti program setelah izin diberikan | Program yang bisa diubah user `jentera` ditolak. Argumen berupa file yang bisa diubahnya dilaporkan di `writable_args` supaya layar izin memberi peringatan |
+| Tidak dibahas | Agent yang dihentikan bisa meninggalkan command root tetap berjalan. Di Ubuntu 22.04, sudo mengabaikan sinyal dari grup prosesnya sendiri | Command root menerima `SIGTERM` begitu pemanggilnya berhenti, termasuk karena `SIGKILL` |
+| Tidak dibahas | Root yang membuka file di home `jentera` bisa dibelokkan dengan symlink | Socket dibuka dan foldernya dibuat dengan hak user `jentera` |
+
+File tambahan yang tidak ada di daftar spesifikasi: `/etc/jentera/user`, `/etc/jentera/server-id`, `/etc/jentera/versi`.
+
+## Akibat bagi pemakaian
+
+- Command interaktif tidak bisa dipakai. `apt install nginx` harus ditulis `apt-get install -y nginx`.
+- Isi file harus ada di command atau di file yang disebut di command. `echo x | jentera-sudo tee file` akan menulis file kosong.
+- Path harus lengkap, karena command berjalan dari `/`.
+- Output tidak berwarna, karena command tidak memegang terminal.
+
+## Batasan
+
+- `writable_args` hanya peringatan. Path di dalam teks seperti `bash -c "sh /home/jentera/x"` tidak terdeteksi, jadi user tetap harus membaca command-nya.
+- Command yang sudah disetujui berkuasa penuh. Tidak ada pembatasan setelah tanda tangan cocok.
+- Kunci penanda tangan ada di Jentera. Kalau Jentera dibobol, izin bisa dipalsukan.
+- Layar izin harus menampilkan karakter tak terlihat dan karakter pengubah arah teks secara eksplisit.
+- Pembatalan mengirim `SIGTERM`. Command yang mengabaikannya tetap berjalan.
+- Satu server hanya mendukung satu user Jentera.
+
+## Belum diuji
+
+- Debian, dan distro lain di luar Ubuntu.
+- Server ARM64. Programnya berhasil di-build, tetapi belum dijalankan.
+- Unduhan lewat HTTPS. Uji ini memakai HTTP di jaringan internal.
+- Pembaruan yang ditandatangani Jentera, pemasangan tmux dan Git, Docker rootless, serta script pencabut. Bagian ini belum dibuat.

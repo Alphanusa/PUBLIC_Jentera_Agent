@@ -1,0 +1,397 @@
+// jentera-sudo menjalankan satu command sebagai root setelah user menyetujuinya
+// di Jentera.
+//
+//	jentera-sudo [-r alasan] command [argumen...]
+//
+// Program ini dipanggil user biasa, lalu memanggil dirinya sendiri lewat sudo.
+// Bagian user memegang ujung pipe yang menjadi stdin bagian root. Kalau bagian user
+// berhenti karena apa pun, pipe tertutup dan bagian root membatalkan command. Sinyal
+// tidak cukup: sudo lama mengabaikan sinyal dari grup prosesnya sendiri, dan SIGKILL
+// tidak bisa diteruskan.
+// Semua yang berasal dari pemanggil (argumen, environment, stdin, folder kerja,
+// socket) dianggap tidak dipercaya.
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/alphanusa/public_jentera_agent/izin"
+)
+
+const (
+	self       = "/usr/local/bin/jentera-sudo"
+	configDir  = "/etc/jentera"
+	searchPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	maxRequest = 64 << 10
+	maxReply   = 4 << 10
+	exitDenied = 77 // EX_NOPERM
+)
+
+// Diisi saat build. timeout sengaja tidak bisa diatur pemanggil.
+var (
+	version = "dev"
+	timeout = "10m"
+)
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(version)
+		return
+	}
+	if os.Geteuid() != 0 {
+		os.Exit(runViaSudo(os.Args[1:]))
+	}
+	var command cancellable
+	go command.watch()
+
+	reason, argv := parseArgs(os.Args[1:])
+	if len(argv) == 0 {
+		fail(2, "pemakaian: jentera-sudo [-r alasan] command [argumen...]")
+	}
+
+	limit, err := time.ParseDuration(timeout)
+	if err != nil {
+		fail(1, "batas waktu tidak valid: %v", err)
+	}
+	// deadline memakai jam monotonik, jadi mengubah jam server tidak
+	// memperpanjang izin.
+	deadline := time.Now().Add(limit)
+
+	caller, err := lookupCaller()
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	for _, path := range []string{configDir + "/izin.pub", configDir + "/server-id"} {
+		if caller.canChange(path) {
+			fail(1, "%s bisa diubah user %s, jadi izin sudo ditahan", path, caller.Username)
+		}
+	}
+	keyText, err := os.ReadFile(configDir + "/izin.pub")
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	key, err := izin.ParsePublicKey(string(keyText))
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	serverID, err := os.ReadFile(configDir + "/server-id")
+	if err != nil {
+		fail(1, "%v", err)
+	}
+
+	exe, err := caller.resolve(argv[0])
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	nonce := make([]byte, 32)
+	rand.Read(nonce) // tidak pernah gagal sejak Go 1.24
+	request := izin.Request{
+		Nonce:     hex.EncodeToString(nonce),
+		ServerID:  strings.TrimSpace(string(serverID)),
+		User:      caller.Username,
+		Exe:       exe,
+		Argv:      argv,
+		ExpiresAt: deadline.Unix(),
+		Reason:    reason,
+	}
+	for _, arg := range argv[1:] {
+		if path := pathIn(arg); path != "" && caller.canChange(path) {
+			request.WritableArgs = append(request.WritableArgs, arg)
+		}
+	}
+	for _, text := range append([]string{reason}, argv...) {
+		// JSON mengganti byte yang tidak valid, sehingga command yang tampil akan
+		// berbeda dari command yang dijalankan.
+		if !utf8.ValidString(text) {
+			fail(2, "argumen harus UTF-8 yang valid")
+		}
+	}
+	line, err := json.Marshal(request)
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	if len(line) > maxRequest {
+		fail(2, "command terlalu panjang")
+	}
+
+	fmt.Fprintf(os.Stderr, "jentera-sudo: menunggu persetujuan di Jentera, paling lama %s\n", limit)
+	reply, err := ask(caller, line, deadline)
+	if err != nil {
+		fail(exitDenied, "ditolak: %v", err)
+	}
+	if !reply.Approve {
+		fail(exitDenied, "ditolak di Jentera")
+	}
+	if !izin.Verify(key, line, reply.Signature) {
+		fail(exitDenied, "ditolak: tanda tangan izin tidak cocok dengan command ini")
+	}
+	if !time.Now().Before(deadline) {
+		fail(exitDenied, "ditolak: izin kedaluwarsa")
+	}
+	os.Exit(command.run(exe, argv))
+}
+
+func runViaSudo(args []string) int {
+	cmd := exec.Command("/usr/bin/sudo", append([]string{"-n", self}, args...)...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if _, err := cmd.StdinPipe(); err != nil {
+		fail(1, "%v", err)
+	}
+	if err := cmd.Run(); cmd.ProcessState == nil {
+		fail(1, "sudo tidak bisa dijalankan: %v", err)
+	}
+	return exitCode(cmd.ProcessState)
+}
+
+func parseArgs(args []string) (reason string, argv []string) {
+	if len(args) >= 2 && args[0] == "-r" {
+		reason, args = args[1], args[2:]
+	}
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	return reason, args
+}
+
+// ask mengirim permintaan dan menunggu jawaban sampai deadline. Jika koneksi ke
+// Jentera putus, permintaan yang sama dikirim lagi. Nonce-nya tetap, jadi Jentera
+// bisa mengenalinya sebagai permintaan yang sama.
+func ask(c *caller, line []byte, deadline time.Time) (izin.Reply, error) {
+	told := false
+	for {
+		if reply, err := askOnce(c, line, deadline); err == nil {
+			return reply, nil
+		}
+		if time.Until(deadline) <= time.Second {
+			return izin.Reply{}, errors.New("tidak ada jawaban sampai batas waktu")
+		}
+		if !told {
+			fmt.Fprintln(os.Stderr, "jentera-sudo: Jentera belum terhubung, mencoba lagi")
+			told = true
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func askOnce(c *caller, line []byte, deadline time.Time) (reply izin.Reply, err error) {
+	var conn net.Conn
+	// Socket ada di home pemanggil, jadi bisa berupa symlink ke socket milik root.
+	// Kernel harus memeriksanya dengan hak pemanggil.
+	c.as(func() {
+		conn, err = net.DialTimeout("unix", filepath.Join(c.HomeDir, ".jentera/izin.sock"), 5*time.Second)
+	})
+	if err != nil {
+		return reply, err
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(deadline); err != nil {
+		return reply, err
+	}
+	if _, err = conn.Write(append(line[:len(line):len(line)], '\n')); err != nil {
+		return reply, err
+	}
+	text, err := bufio.NewReader(io.LimitReader(conn, maxReply)).ReadBytes('\n')
+	if err != nil {
+		return reply, err
+	}
+	return reply, json.Unmarshal(text, &reply)
+}
+
+// cancellable adalah command root yang batal ketika pemanggilnya berhenti.
+type cancellable struct {
+	mu  sync.Mutex
+	pid int // 0 selama command belum dijalankan
+}
+
+func (c *cancellable) watch() {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
+	go func() {
+		io.Copy(io.Discard, os.Stdin)
+		signals <- syscall.SIGTERM
+	}()
+	for range signals {
+		c.mu.Lock()
+		if c.pid == 0 {
+			fail(exitDenied, "dibatalkan")
+		}
+		syscall.Kill(-c.pid, syscall.SIGTERM)
+		c.mu.Unlock()
+	}
+}
+
+// run menjalankan command dengan lingkungan yang tidak bisa dipengaruhi pemanggil.
+func (c *cancellable) run(exe string, argv []string) int {
+	// Limit warisan bisa memotong tulisan atau menghentikan command di tengah jalan.
+	unlimited := &syscall.Rlimit{Cur: ^uint64(0), Max: ^uint64(0)}
+	for _, resource := range []int{syscall.RLIMIT_FSIZE, syscall.RLIMIT_CPU, syscall.RLIMIT_DATA, syscall.RLIMIT_AS} {
+		if err := syscall.Setrlimit(resource, unlimited); err != nil {
+			fail(1, "ulimit pemanggil tidak bisa dilepas: %v", err)
+		}
+	}
+	syscall.Umask(0o022)
+
+	cmd := exec.Command(exe)
+	cmd.Args = argv
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=" + searchPath, "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/sh", "LANG=C.UTF-8"}
+	// Stdin kosong, karena isinya tidak ikut disetujui. Output lewat pipe dan
+	// Setsid melepas terminal, supaya pemanggil tidak bisa mengetik ke program root,
+	// misalnya ke shell yang dibuka dari less.
+	cmd.Stdout = struct{ io.Writer }{os.Stdout}
+	cmd.Stderr = struct{ io.Writer }{os.Stderr}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// Daemon yang ditinggalkan command bisa menahan pipe tetap terbuka.
+	cmd.WaitDelay = 2 * time.Second
+
+	c.mu.Lock()
+	err := cmd.Start()
+	if err != nil {
+		fail(1, "%v", err)
+	}
+	c.pid = cmd.Process.Pid
+	c.mu.Unlock()
+	if err := cmd.Wait(); cmd.ProcessState == nil {
+		fail(1, "%v", err)
+	}
+	return exitCode(cmd.ProcessState)
+}
+
+func exitCode(state *os.ProcessState) int {
+	if status := state.Sys().(syscall.WaitStatus); status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
+}
+
+type caller struct {
+	*user.User
+	uid, gid int
+	groups   []int
+}
+
+func lookupCaller() (*caller, error) {
+	uid, err := strconv.Atoi(os.Getenv("SUDO_UID"))
+	if err != nil || uid == 0 {
+		return nil, errors.New("harus dipanggil oleh user biasa")
+	}
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return nil, err
+	}
+	c := &caller{User: u, uid: uid}
+	if c.gid, err = strconv.Atoi(u.Gid); err != nil {
+		return nil, err
+	}
+	ids, err := u.GroupIds()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		gid, err := strconv.Atoi(id)
+		if err != nil {
+			return nil, err
+		}
+		c.groups = append(c.groups, gid)
+	}
+	return c, nil
+}
+
+// as menjalankan f dengan hak pemanggil, termasuk grupnya, lalu kembali ke root.
+func (c *caller) as(f func()) {
+	must(syscall.Setgroups(c.groups))
+	must(syscall.Setresgid(-1, c.gid, -1))
+	must(syscall.Setresuid(-1, c.uid, -1))
+	f()
+	must(syscall.Setresuid(-1, 0, -1))
+	must(syscall.Setresgid(-1, 0, -1))
+	must(syscall.Setgroups([]int{0}))
+}
+
+// resolve mencari program di PATH tetap dan menolak program yang bisa diganti
+// pemanggil setelah izin diberikan.
+func (c *caller) resolve(name string) (string, error) {
+	if strings.Contains(name, "/") && !filepath.IsAbs(name) {
+		return "", errors.New("tulis path program secara lengkap, diawali /")
+	}
+	os.Setenv("PATH", searchPath)
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return "", err
+	}
+	if c.canChange(path) {
+		return "", fmt.Errorf("%s bisa diubah user %s setelah disetujui, jadi tidak bisa dijalankan sebagai root", path, c.Username)
+	}
+	return path, nil
+}
+
+// canChange melaporkan apakah pemanggil bisa mengubah path, targetnya, atau salah
+// satu folder di atasnya. Path yang belum ada dinilai dari folder terdekatnya.
+func (c *caller) canChange(path string) bool {
+	paths := []string{path}
+	if real, err := filepath.EvalSymlinks(path); err == nil && real != path {
+		paths = append(paths, real)
+	}
+	changeable := false
+	c.as(func() {
+		for _, path := range paths {
+			for ; ; path = filepath.Dir(path) {
+				const wOK, atEaccess = 2, 0x200
+				var st syscall.Stat_t
+				if syscall.Lstat(path, &st) == nil && int(st.Uid) == c.uid ||
+					syscall.Faccessat(-1, path, wOK, atEaccess) == nil {
+					changeable = true
+					return
+				}
+				if path == "/" {
+					break
+				}
+			}
+		}
+	})
+	return changeable
+}
+
+// pathIn mengambil path absolut dari argumen seperti /a/b atau --config=/a/b.
+func pathIn(arg string) string {
+	if i := strings.Index(arg, "/"); i == 0 || i > 0 && (arg[i-1] == '=' || arg[0] == '-') {
+		return filepath.Clean(arg[i:])
+	}
+	// Command berjalan dari /, jadi path relatif dihitung dari sana.
+	if _, err := os.Lstat("/" + arg); arg != "" && err == nil {
+		return filepath.Clean("/" + arg)
+	}
+	return ""
+}
+
+func must(err error) {
+	if err != nil {
+		fail(1, "gagal berganti user: %v", err)
+	}
+}
+
+func fail(code int, format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "jentera-sudo: "+format+"\n", args...)
+	os.Exit(code)
+}
