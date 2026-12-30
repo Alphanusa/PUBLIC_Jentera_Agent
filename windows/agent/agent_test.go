@@ -542,8 +542,8 @@ func TestFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
-	if got, err := io.ReadAll(f); err != nil || string(got) != "isi baru" {
+	got, err := io.ReadAll(f)
+	if err := errors.Join(err, f.Close()); err != nil || string(got) != "isi baru" { // file terbuka tidak bisa dipindah di Windows
 		t.Errorf("%q %v", got, err)
 	}
 	if list, err := client.ReadDir(dir); err != nil || len(list) != 1 || list[0].Name() != "lama.txt" {

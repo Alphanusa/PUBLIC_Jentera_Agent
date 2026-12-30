@@ -38,6 +38,26 @@ func fromWire(path string) string {
 	return path
 }
 
+// drives mengembalikan drive yang siap dipakai, misalnya "C:".
+func drives() (list []string) {
+	mask, _ := windows.GetLogicalDrives()
+	for i := range 26 {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		name := string(rune('A'+i)) + ":"
+		root := name + `\`
+		// Drive jaringan yang putus bisa menahan Stat lama sekali, jadi tidak diperiksa.
+		if windows.GetDriveType(windows.StringToUTF16Ptr(root)) != windows.DRIVE_REMOTE {
+			if _, err := os.Stat(root); err != nil {
+				continue // misalnya pembaca kartu yang kosong
+			}
+		}
+		list = append(list, name)
+	}
+	return list
+}
+
 // environment adalah environment untuk proses baru. Isinya dibaca ulang dari Windows, supaya
 // program yang dipasang setelah aplikasi menyala langsung ditemukan di PATH.
 func environment(extra map[string]string, pathDir string) []string {
