@@ -52,4 +52,4 @@ cd windows
 go test ./...
 ```
 
-Tesnya memakai Jentera tiruan. Di Linux dan macOS, tes berjalan dengan `sh` untuk memeriksa protokolnya saja. ConPTY, PowerShell, dan `jentera-admin` hanya diuji di Windows, lewat `.github/workflows/windows.yml`. Popup UAC tidak bisa dijawab di CI, jadi harus dicoba manual di PC.
+Tesnya memakai Jentera tiruan. Di Linux, tes berjalan dengan `sh` untuk memeriksa protokolnya saja. ConPTY, PowerShell, dan `jentera-admin` hanya diuji di Windows, lewat `.github/workflows/windows.yml`. Popup UAC tidak bisa dijawab di CI, jadi harus dicoba manual di PC.
