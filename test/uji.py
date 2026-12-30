@@ -2,7 +2,7 @@
 """Uji script instalasi dan izin sudo di container terisolasi.
 
 Pemakaian: test/uji.py [versi Ubuntu...]    bawaan: 22.04 24.04 26.04
-UJI_BAGIAN=utama atau UJI_BAGIAN=systemd menjalankan satu bagian saja.
+UJI_BAGIAN=utama, dua atau systemd menjalankan satu bagian saja.
 
 Semua container ada di jaringan Docker internal, tanpa akses keluar. Kunci dibuat
 baru setiap kali berjalan dan ikut terhapus bersama folder sementaranya.
@@ -20,7 +20,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 8  # detik; build asli memakai 10 menit
-SOCK = ".jentera/izin.sock"
 failures = []
 
 
@@ -32,11 +31,17 @@ def sh(*args, check=True, **kw):
 
 
 class Uji:
-    def __init__(self, ubuntu, share):
-        self.ubuntu, self.share, self.token = ubuntu, share, 0
+    def __init__(self, ubuntu, shares):
+        self.ubuntu, self.shares, self.token = ubuntu, shares, 0
         self.image = f"jentera-uji:{ubuntu}"
         self.net = f"jentera-uji-{os.getpid()}"
-        self.server, self.ctl = self.net + "-server", self.net + "-ctl"
+        self.server = self.net + "-server"
+        self.links = {}
+        self.use("rumah")
+
+    def use(self, jentera):
+        """Memilih Jentera yang dipakai oleh fungsi lain di class ini."""
+        self.id, self.share, self.ctl = jentera, self.shares[jentera], f"{self.net}-{jentera}"
 
     # --- alat bantu ---
     def ok(self, name, passed, detail=""):
@@ -94,21 +99,26 @@ class Uji:
         r = sh("docker", "exec", "-u", "admin", self.server, "setsid", "-w", "bash", "-c", cmd, check=False)
         return r.returncode, r.stdout
 
+    def manage(self, command, *answers):
+        """Menjalankan install.sh yang belum diisi, misalnya untuk mencabut."""
+        return self.terminal(["docker", "exec", "-it", "-u", "admin", self.server, "bash", "-c",
+                              f"set -o pipefail; curl -fsSL http://{self.ctl}/install.sh | sudo bash -s -- {command}"], answers)
+
     def connect(self):
         """Koneksi SSH milik Jentera yang meneruskan socket izin."""
-        self.link_proc = subprocess.Popen(
+        self.links[self.id] = subprocess.Popen(
             ["docker", "exec", self.ctl, "sh", "-c",
              "echo $$ > /tmp/ssh.pid; exec ssh -N -i /jentera/login -o BatchMode=yes -o ExitOnForwardFailure=yes "
-             f"-o StrictHostKeyChecking=accept-new -R /home/jentera/{SOCK}:/jentera/relay.sock jentera@{self.server}"])
+             f"-o StrictHostKeyChecking=accept-new -R /home/jentera/.jentera/{self.id}.sock:/jentera/relay.sock jentera@{self.server}"])
         for _ in range(50):
-            if self.root(f"ss -xl 2>/dev/null | grep -q izin.sock || test -S /home/jentera/{SOCK}").returncode == 0:
+            if self.root(f"test -S /home/jentera/.jentera/{self.id}.sock").returncode == 0:
                 break
             time.sleep(0.1)
         time.sleep(0.5)
 
     def disconnect(self):
         sh("docker", "exec", self.ctl, "sh", "-c", "kill $(cat /tmp/ssh.pid)")
-        self.link_proc.wait()
+        self.links.pop(self.id).wait()
 
     def denied(self, name, mode):
         """Command tidak boleh jalan dalam mode ini."""
@@ -120,19 +130,21 @@ class Uji:
         return r
 
     # --- persiapan ---
-    def start(self, systemd=False):
+    def start(self, *jenteras, systemd=False):
         sh("docker", "network", "create", "--internal", self.net)
-        for name in (self.server, self.ctl):
-            sh("docker", "run", "-d", "--name", name, "--network", self.net,
-               *(["-v", f"{self.share}:/jentera"] if name == self.ctl else []), *(["--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", self.image, "/sbin/init"]
-                 if systemd and name == self.server else [self.image]))
-        for what in ("serve", "relay"):
-            sh("docker", "exec", "-d", self.ctl, "/jentera/jentera-tiruan", what)
+        boot = ["--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/tmp", self.image, "/sbin/init"]
+        sh("docker", "run", "-d", "--name", self.server, "--network", self.net, *(boot if systemd else [self.image]))
+        for name in jenteras or ("rumah",):
+            self.use(name)
+            sh("docker", "run", "-d", "--name", self.ctl, "--network", self.net, "-v", f"{self.share}:/jentera", self.image)
+            for what in ("serve", "relay"):
+                sh("docker", "exec", "-d", self.ctl, "/jentera/jentera-tiruan", what)
+        self.use("rumah")
         time.sleep(1)
 
     def stop(self):
-        for args in (["rm", "-fv", self.server, self.ctl], ["network", "rm", self.net]):
-            sh("docker", *args, check=False)
+        sh("docker", "rm", "-fv", self.server, *(f"{self.net}-{x}" for x in self.shares), check=False)
+        sh("docker", "network", "rm", self.net, check=False)
 
     # --- kasus uji ---
     def run(self):
@@ -181,6 +193,113 @@ class Uji:
                         "2>/dev/null; jentera-sudo id")
         self.ok("nomor login tidak bisa diganti jentera", c.get("login_id") == id_c, (id_c, c))
 
+    def uji_dua(self):
+        print(" Dua Jentera di satu server")
+        self.start("rumah", "kantor")
+        for name in ("rumah", "kantor"):
+            self.use(name)
+            self.mode("izinkan")
+        self.use("rumah")
+        self.install("y")
+        files = "sha256sum /etc/jentera/rumah/*"
+        before = self.root(files).stdout
+        self.connect()
+
+        self.use("kantor")
+        code, out = self.install("y")
+        self.ok("Jentera kedua ditambahkan tanpa mengubah yang pertama", code == 0 and "rumah  Jentera rumah" in out
+                and self.root(files).stdout == before, out)
+        self.connect()
+
+        def ask(jentera, command="id -u", key="rumah"):
+            self.use(key)
+            r = self.ssh(f"JENTERA_ID={jentera} jentera-sudo {command}")
+            return r, r.stdout.strip().endswith("\n0")
+
+        def seen():
+            return [len((x / "requests.log").read_text().splitlines()) for x in self.shares.values()]
+        self.ok("keduanya bisa login dan sudo", ask("rumah")[1] and ask("kantor", key="kantor")[1])
+        a = seen()
+        ask("rumah")
+        b = seen()
+        ask("kantor")
+        c = seen()
+        self.ok("permintaan hanya sampai ke Jentera yang dipilih",
+                b == [a[0] + 1, a[1]] and c == [b[0], b[1] + 1], (a, b, c))
+        r = self.ssh("jentera-sudo id")
+        self.ok("tanpa JENTERA_ID ditolak kalau ada beberapa Jentera", r.returncode == 2 and "JENTERA_ID" in r.stdout, r.stdout)
+        r = self.ssh("JENTERA_ID=../jentera/rumah jentera-sudo id; JENTERA_ID=lain jentera-sudo id")
+        self.ok("JENTERA_ID yang tidak dikenal ditolak", r.returncode == 1 and "uid=0" not in r.stdout, r.stdout)
+
+        # Permintaan untuk kantor dibelokkan ke rumah, yang menandatanganinya dengan kuncinya sendiri.
+        self.ssh("cd ~/.jentera; mv kantor.sock asli; ln -s rumah.sock kantor.sock")
+        r, _ = ask("kantor")
+        self.ssh("cd ~/.jentera; mv -f asli kantor.sock")
+        self.ok("izin dari Jentera lain ditolak", r.returncode == 77 and "tidak cocok" in r.stdout and ask("kantor")[1], r.stdout)
+
+        self.use("rumah")
+        code, out = self.install("")
+        r = self.root("/usr/local/bin/jentera-sudo --version; grep versi /etc/ssh/sshd_config.d/00-jentera.conf")
+        self.ok("Jentera versi lama tidak menurunkan versi yang dipakai bersama", code == 0 and r.stdout.count("0.2.0") == 2
+                and ask("rumah")[1] and ask("kantor")[1], out + r.stdout)
+
+        self.use("kantor")
+        (self.share / "id").write_text("rumah")
+        code, out = self.install("")
+        (self.share / "id").write_text("kantor")
+        self.ok("ID yang sama dengan kunci berbeda tidak menimpa", code != 0 and "kunci yang berbeda" in out
+                and self.root(files).stdout == before, out)
+
+        code, out = self.install("n")
+        r, _ = ask("kantor")
+        self.ok("sudo bisa dimatikan untuk satu Jentera saja", code == 0 and r.returncode == 1 and ask("rumah")[1], out + r.stdout)
+        self.use("kantor")
+        self.install("y")
+
+        # Izin kantor baru datang setelah kantor dicabut.
+        self.mode("tunda")
+        self.use("rumah")
+        waiting = subprocess.Popen(["docker", "exec", "-u", "jentera", "-e", "JENTERA_ID=kantor", self.server, "jentera-sudo",
+                                    "touch", "/root/dicabut"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(2)
+        code, out = self.manage("cabut kantor", "n")
+        text = waiting.communicate(timeout=30)[0]
+        self.ok("izin dari Jentera yang dicabut selama menunggu ditolak", code == 0 and waiting.returncode == 77
+                and "dicabut" in text and self.root("test -e /root/dicabut").returncode != 0, out + text)
+        self.ok("jawaban n tidak mengganggu koneksi Jentera lain", self.links["rumah"].poll() is None and ask("rumah")[1])
+        self.use("kantor")
+        self.ok("key Jentera yang dicabut tidak bisa login", self.ssh("true").returncode == 255)
+        code, out = self.manage("cabut kantor")
+        self.ok("ID yang tidak terpasang: daftar ditampilkan", code != 0 and "rumah  Jentera rumah" in out, out)
+
+        self.install("y")
+        code, out = self.manage("cabut kantor", "")
+        for link in self.links.values():
+            link.wait(timeout=10)
+        self.links.clear()
+        self.ok("mencabut dan memutus koneksi yang terbuka", code == 0, out)
+        self.use("rumah")
+        self.connect()
+        r = self.ssh("jentera-sudo id -u")
+        self.ok("Jentera lain tersambung lagi dan tetap berfungsi", r.stdout.strip().endswith("\n0"), r.stdout)
+
+        self.ssh("mkdir -p -m 700 ~/.ssh; echo '" + (self.share / "penyusup.pub").read_text().strip()
+                 + "' > ~/.ssh/authorized_keys; touch ~/kerja")
+        code, out = self.manage("cabut-semua", "")
+        self.ok("uninstall penuh: Enter membatalkan", code != 0 and self.ssh("true").returncode == 0, out)
+        code, out = self.manage("cabut-semua", "y", "")
+        left = self.root("ls /etc/ssh/jentera /etc/ssh/sshd_config.d/00-jentera.conf /etc/sudoers.d/jentera "
+                         "/usr/local/bin/jentera-sudo /etc/jentera/rumah")
+        self.ok("uninstall penuh: semua akses hilang, file user disimpan", code == 0 and left.stdout.count("cannot access") == 5
+                and self.root("test -e /home/jentera/kerja && ! pgrep -u jentera").returncode == 0, out + left.stdout)
+        self.ok("uninstall penuh: key yang ditaruh AI tidak bisa login", self.ssh("true", key="penyusup").returncode == 255)
+        code, out = self.install("")
+        self.ok("bisa dipasang lagi dengan user yang sama", code == 0 and "sudah ada" not in out
+                and self.ssh("ls").stdout.strip() == "kerja", out)
+        code, out = self.manage("cabut-semua", "y", "y")
+        self.ok("uninstall penuh dengan menghapus user", code == 0
+                and self.root("id jentera || ls /home/jentera /etc/jentera").stdout.count("cannot access") == 2, out)
+
     def uji_instalasi(self):
         print(" Instalasi")
         url = self.link()
@@ -207,7 +326,7 @@ class Uji:
 
         code, out = self.install("y")
         self.ok("jawaban y dari /dev/tty mengaktifkan sudo", code == 0 and "persetujuan aktif" in out, out)
-        r = self.root("stat -c '%U %a %n' /etc/jentera /etc/jentera/* /etc/sudoers.d/jentera /etc/ssh/jentera "
+        r = self.root("stat -c '%U %a %n' /etc/jentera /etc/jentera/* /etc/jentera/rumah/* /etc/sudoers.d/jentera /etc/ssh/jentera "
                       "/etc/ssh/jentera/authorized_keys /etc/ssh/sshd_config.d/00-jentera.conf /usr/local/bin/jentera-sudo")
         self.ok("semua file milik root dan tidak bisa ditulis user lain", r.returncode == 0 and all(
             x.split()[0] == "root" and x.split()[1] in ("755", "644", "440") for x in r.stdout.splitlines()), r.stdout)
@@ -295,7 +414,7 @@ class Uji:
     def uji_serangan(self):
         print(" Percobaan melewati batas sebagai user jentera")
         self.mode("izinkan")
-        r = self.ssh("for f in /usr/local/bin/jentera-sudo /etc/sudoers.d/jentera /etc/jentera/izin.pub /etc/jentera/server-id "
+        r = self.ssh("for f in /usr/local/bin/jentera-sudo /etc/sudoers.d/jentera /etc/jentera/rumah/izin.pub /etc/jentera/rumah/server-id "
                      "/etc/ssh/jentera/authorized_keys /etc/ssh/sshd_config.d/00-jentera.conf; do "
                      "(echo x >> $f) 2>/dev/null && echo TERTULIS $f; mv $f $f.x 2>/dev/null && echo PINDAH $f; "
                      "rm -f $f 2>/dev/null && echo HAPUS $f; done; true")
@@ -349,15 +468,15 @@ class Uji:
         sh("docker", "cp", str(self.share / "jentera-tiruan"), f"{self.server}:/root/")
         self.root("mkdir -p /run/rahasia")
         sh("docker", "exec", "-d", self.server, "/root/jentera-tiruan", "trap", "/run/rahasia/s")
-        r = self.ssh(f"mv ~/{SOCK} ~/{SOCK}.asli; ln -s /run/rahasia/s ~/{SOCK}; jentera-sudo id; mv -f ~/{SOCK}.asli ~/{SOCK}")
+        r = self.ssh(f"mv ~/.jentera/{self.id}.sock ~/.jentera/{self.id}.sock.asli; ln -s /run/rahasia/s ~/.jentera/{self.id}.sock; jentera-sudo id; mv -f ~/.jentera/{self.id}.sock.asli ~/.jentera/{self.id}.sock")
         self.ok("symlink socket tidak membuka socket milik root",
                 "uid=0" not in r.stdout and self.root("test -S /run/rahasia/s && ! test -e /run/rahasia/s.kena").returncode == 0,
                 r.stdout)
 
-        self.root("chown jentera /etc/jentera/izin.pub")
+        self.root("chown jentera /etc/jentera/rumah/izin.pub")
         r = self.ssh("jentera-sudo id")
         self.ok("permission kunci berubah: izin ditahan", r.returncode == 1 and "ditahan" in r.stdout, r.stdout)
-        self.root("chown root /etc/jentera/izin.pub")
+        self.root("chown root /etc/jentera/rumah/izin.pub")
 
     def uji_ulang(self):
         print(" Menjalankan ulang script")
@@ -389,16 +508,30 @@ class Uji:
                   "useradd -m -G sudo ai-dev; groupadd -f docker; usermod -aG docker ai-dev")
         state = "ls -R /etc/ssh; test -e /etc/jentera && echo ada; id ai-dev; getent shadow ai-dev"
         before = self.root(state).stdout
+        key = (self.share / "penyusup.pub").read_text().strip()
+        self.root(f"install -d -m 700 -o ai-dev ~ai-dev/.ssh; echo '{key}' > ~ai-dev/.ssh/authorized_keys; "
+                  "chown ai-dev ~ai-dev/.ssh/authorized_keys; chmod 600 ~ai-dev/.ssh/authorized_keys; echo ai-dev:rahasia | chpasswd")
+        before = self.root(state).stdout
         code, out = self.install("", user="ai-dev")
         self.ok("username lama: diperingatkan, Enter membatalkan tanpa perubahan",
                 code != 0 and "sudo docker" in out and self.root(state).stdout == before, out)
         code, out = self.install("y", "", user="ai-dev")
         r = self.ssh("id -un", user="ai-dev")
         self.ok("username lama: jawaban y melanjutkan", code == 0 and r.stdout.strip() == "ai-dev", out + r.stdout)
+        account = "id ai-dev; getent shadow ai-dev; getent passwd ai-dev; sha256sum ~ai-dev/.ssh/authorized_keys"
+        self.ok("username lama: password, grup dan key lamanya tetap",
+                self.ssh("id -un", user="ai-dev", key="penyusup").stdout.strip() == "ai-dev"
+                and self.root("id ai-dev; getent shadow ai-dev").stdout.strip() in before, before)
         self.ok("aturan sudo lain diperingatkan", "tidak lewat persetujuan:" in out, out)
 
-        self.root("rm -rf /etc/jentera /etc/ssh/jentera /etc/ssh/sshd_config.d/00-jentera.conf; "
-                  "echo -e 'Match all\\n AuthorizedKeysFile .ssh/authorized_keys' > /etc/ssh/sshd_config.d/00-aaa.conf")
+        before = self.root(account).stdout
+        code, out = self.manage("cabut-semua", "y")
+        self.ok("uninstall penuh tidak menghapus user yang bukan buatan Jentera", code == 0 and self.root(account).stdout == before
+                and self.root("ls /etc/jentera /etc/ssh/jentera /etc/sudoers.d/jentera").stdout.count("cannot access") == 3
+                and self.ssh("true", user="ai-dev").returncode == 255
+                and self.ssh("id -un", user="ai-dev", key="penyusup").stdout.strip() == "ai-dev", out)
+
+        self.root("echo -e 'Match all\\n AuthorizedKeysFile .ssh/authorized_keys' > /etc/ssh/sshd_config.d/00-aaa.conf")
         code, out = self.install("y", "")
         self.ok("pengaturan SSH yang bentrok terdeteksi dan dikembalikan", code != 0 and "dikembalikan" in out
                 and self.root("ls /etc/ssh/sshd_config.d/00-jentera.conf").returncode != 0, out)
@@ -407,41 +540,52 @@ class Uji:
 def main():
     part = os.environ.get("UJI_BAGIAN")
     versions = sys.argv[1:] or ["22.04", "24.04", "26.04"]
-    share = Path(tempfile.mkdtemp(prefix="jentera-uji-"))
+    base = Path(tempfile.mkdtemp(prefix="jentera-uji-"))
+    base.chmod(0o755)
+    # Dua Jentera dengan kunci sendiri. Versi keduanya berbeda, untuk menguji pembaruan.
+    shares = {"rumah": base / "rumah", "kantor": base / "kantor"}
     env = {**os.environ, "CGO_ENABLED": "0"}
     try:
-        flags = ["-trimpath", "-ldflags", f"-s -w -X main.timeout={TIMEOUT}s -X main.version=0.1.0"]
-        for arch in ("amd64", "arm64"):
-            sh("go", "build", *flags, "-o", str(share / f"jentera-sudo-{arch}"), "./cmd/jentera-sudo",
-               cwd=ROOT, env={**env, "GOARCH": arch})
-        sh("go", "build", "-o", str(share / "jentera-tiruan"), "./test/jentera-tiruan", cwd=ROOT, env=env)
-        shutil.copy(ROOT / "install.sh", share)
+        for (name, share), version in zip(shares.items(), ("0.1.0", "0.2.0")):
+            share.mkdir()
+            flags = ["-trimpath", "-ldflags", f"-s -w -X main.timeout={TIMEOUT}s -X main.version={version}"]
+            for arch in ("amd64", "arm64"):
+                sh("go", "build", *flags, "-o", str(share / f"jentera-sudo-{arch}"), "./cmd/jentera-sudo",
+                   cwd=ROOT, env={**env, "GOARCH": arch})
+            sh("go", "build", "-o", str(share / "jentera-tiruan"), "./test/jentera-tiruan", cwd=ROOT, env=env)
+            shutil.copy(ROOT / "install.sh", share)
+            (share / "id").write_text(name)
+            (share / "versi").write_text(version)
         for version in versions:
             build = ["docker", "build", "-q", "--build-arg", f"UBUNTU={version}", "-t", f"jentera-uji:{version}"]
             if proxy := os.environ.get("UJI_APT_PROXY"):
                 build += ["--network", "host", "--build-arg", f"APT_PROXY={proxy}", "--secret", f"id=ca,src={os.environ['UJI_APT_CA']}"]
             sh(*build, str(ROOT / "test"))
-            uji = Uji(version, share)
+            uji = Uji(version, shares)
             tools = ("cd /jentera && rm -f login* penyusup* requests.log && ./jentera-tiruan keys && "
                      "ssh-keygen -qt ed25519 -N '' -C jentera -f login && ssh-keygen -qt ed25519 -N '' -C penyusup -f penyusup")
-            # Ditulis dari host, supaya user bukan root bisa mengubahnya selama uji.
-            uji.mode("izinkan")
-            sh("docker", "run", "--rm", "--network", "none", "-v", f"{share}:/jentera", uji.image, "sh", "-c", tools)
+            for share in shares.values():
+                # Ditulis dari host, supaya user bukan root bisa mengubahnya selama uji.
+                (share / "mode").write_text("izinkan")
+                sh("docker", "run", "--rm", "--network", "none", "-v", f"{share}:/jentera", uji.image, "sh", "-c", tools)
             try:
-                if part != "systemd":
+                if part in (None, "utama"):
                     uji.start()
                     uji.run()
                     uji.stop()
-                if part != "utama":
+                if part in (None, "dua"):
+                    uji.uji_dua()
+                    uji.stop()
+                if part in (None, "systemd"):
                     uji.uji_systemd()
             finally:
                 if os.environ.get("UJI_SIMPAN"):
-                    print("Container dibiarkan:", uji.server, uji.ctl)
+                    print("Container dibiarkan:", uji.net)
                 else:
                     uji.stop()
     finally:
         if not os.environ.get("UJI_SIMPAN"):
-            shutil.rmtree(share, ignore_errors=True)
+            shutil.rmtree(base, ignore_errors=True)
     print(f"\n{len(failures)} gagal" if failures else "\nSemua lulus")
     for f in failures:
         print(" -", f)

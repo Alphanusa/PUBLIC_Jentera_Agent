@@ -3,7 +3,8 @@
 //
 //	jentera-sudo [-r alasan] command [argumen...]
 //
-// JENTERA_SESSION di environment, kalau ada, ikut dikirim sebagai asal sesi.
+// JENTERA_ID di environment memilih Jentera yang dimintai izin, dan wajib ada kalau
+// server dipakai beberapa Jentera. JENTERA_SESSION ikut dikirim sebagai asal sesi.
 //
 // Program ini dipanggil user biasa, lalu memanggil dirinya sendiri lewat sudo.
 // Bagian user memegang ujung pipe yang menjadi stdin bagian root. Kalau bagian user
@@ -16,6 +17,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -60,23 +62,25 @@ func main() {
 		return
 	}
 	if os.Geteuid() != 0 {
-		args := os.Args[1:]
-		if id := os.Getenv("JENTERA_SESSION"); id != "" {
-			// sudo membuang environment, jadi nilainya dikirim sebagai argumen.
-			args = append([]string{"-s", id}, args...)
-		}
-		os.Exit(runViaSudo(args))
+		// sudo membuang environment, jadi nilainya dikirim sebagai argumen.
+		args := []string{"-j", os.Getenv("JENTERA_ID"), "-s", os.Getenv("JENTERA_SESSION")}
+		os.Exit(runViaSudo(append(args, os.Args[1:]...)))
 	}
 	var command cancellable
 	go command.watch()
 
-	session, reason, argv := parseArgs(os.Args[1:])
+	jentera, session, reason, argv := parseArgs(os.Args[1:])
 	if len(argv) == 0 {
 		fail(2, "pemakaian: jentera-sudo [-r alasan] command [argumen...]")
 	}
-	if !validSession.MatchString(session) {
+	if !validID.MatchString(session) {
 		fail(2, "JENTERA_SESSION tidak valid")
 	}
+	jentera, err := pickJentera(jentera)
+	if err != nil {
+		fail(2, "%v", err)
+	}
+	keyFile, serverFile := filepath.Join(configDir, jentera, "izin.pub"), filepath.Join(configDir, jentera, "server-id")
 
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
@@ -90,20 +94,15 @@ func main() {
 	if err != nil {
 		fail(1, "%v", err)
 	}
-	for _, path := range []string{configDir + "/izin.pub", configDir + "/server-id"} {
+	for _, path := range []string{keyFile, serverFile} {
 		if caller.canChange(path) {
 			fail(1, "%s bisa diubah user %s, jadi izin sudo ditahan", path, caller.Username)
 		}
 	}
-	keyText, err := os.ReadFile(configDir + "/izin.pub")
-	if err != nil {
-		fail(1, "%v", err)
+	if _, err := readKey(keyFile); err != nil {
+		fail(1, "sudo tidak aktif untuk Jentera %s: %v", jentera, err)
 	}
-	key, err := izin.ParsePublicKey(string(keyText))
-	if err != nil {
-		fail(1, "%v", err)
-	}
-	serverID, err := os.ReadFile(configDir + "/server-id")
+	serverID, err := os.ReadFile(serverFile)
 	if err != nil {
 		fail(1, "%v", err)
 	}
@@ -115,6 +114,7 @@ func main() {
 	nonce := make([]byte, 32)
 	rand.Read(nonce) // tidak pernah gagal sejak Go 1.24
 	request := izin.Request{
+		JenteraID: jentera,
 		Nonce:     hex.EncodeToString(nonce),
 		ServerID:  strings.TrimSpace(string(serverID)),
 		User:      caller.Username,
@@ -146,12 +146,18 @@ func main() {
 	}
 
 	fmt.Fprintf(os.Stderr, "jentera-sudo: menunggu persetujuan di Jentera, paling lama %s\n", limit)
-	reply, err := ask(caller, line, deadline)
+	reply, err := ask(caller, jentera, line, deadline)
 	if err != nil {
 		fail(exitDenied, "ditolak: %v", err)
 	}
 	if !reply.Approve {
 		fail(exitDenied, "ditolak di Jentera")
+	}
+	// Dibaca setelah ada jawaban, supaya Jentera yang dicabut selama menunggu tidak
+	// bisa lagi memberi izin.
+	key, err := readKey(keyFile)
+	if err != nil {
+		fail(exitDenied, "ditolak: Jentera %s sudah dicabut", jentera)
 	}
 	if !izin.Verify(key, line, reply.Signature) {
 		fail(exitDenied, "ditolak: tanda tangan izin tidak cocok dengan command ini")
@@ -174,7 +180,34 @@ func runViaSudo(args []string) int {
 	return exitCode(cmd.ProcessState)
 }
 
-var validSession = regexp.MustCompile(`^[A-Za-z0-9_-]{0,64}$`)
+var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{0,64}$`)
+
+// pickJentera menentukan Jentera yang dimintai izin. Pemanggil bebas memilih, karena
+// izinnya tetap harus ditandatangani Jentera yang dipilih itu.
+func pickJentera(id string) (string, error) {
+	if !validID.MatchString(id) {
+		return "", errors.New("JENTERA_ID tidak valid")
+	}
+	if id != "" {
+		return id, nil
+	}
+	found, err := filepath.Glob(filepath.Join(configDir, "*", "login.pub"))
+	if err != nil {
+		return "", err
+	}
+	if len(found) != 1 {
+		return "", errors.New("server ini dipakai beberapa Jentera, jadi JENTERA_ID harus diisi")
+	}
+	return filepath.Base(filepath.Dir(found[0])), nil
+}
+
+func readKey(path string) (ed25519.PublicKey, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return izin.ParsePublicKey(string(text))
+}
 
 // loginID membaca nomor sesi audit. Kernel memberikannya saat login SSH, lalu
 // mewariskannya ke semua proses turunan, termasuk lewat sudo dan setsid.
@@ -187,26 +220,32 @@ func loginID() string {
 	return ""
 }
 
-func parseArgs(args []string) (session, reason string, argv []string) {
-	if len(args) >= 2 && args[0] == "-s" {
-		session, args = args[1], args[2:]
+func parseArgs(args []string) (jentera, session, reason string, argv []string) {
+	for len(args) >= 2 {
+		switch args[0] {
+		case "-j":
+			jentera = args[1]
+		case "-s":
+			session = args[1]
+		case "-r":
+			reason = args[1]
+		case "--":
+			return jentera, session, reason, args[1:]
+		default:
+			return jentera, session, reason, args
+		}
+		args = args[2:]
 	}
-	if len(args) >= 2 && args[0] == "-r" {
-		reason, args = args[1], args[2:]
-	}
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
-	}
-	return session, reason, args
+	return jentera, session, reason, args
 }
 
 // ask mengirim permintaan dan menunggu jawaban sampai deadline. Jika koneksi ke
 // Jentera putus, permintaan yang sama dikirim lagi. Nonce-nya tetap, jadi Jentera
 // bisa mengenalinya sebagai permintaan yang sama.
-func ask(c *caller, line []byte, deadline time.Time) (izin.Reply, error) {
+func ask(c *caller, jentera string, line []byte, deadline time.Time) (izin.Reply, error) {
 	told := false
 	for {
-		if reply, err := askOnce(c, line, deadline); err == nil {
+		if reply, err := askOnce(c, jentera, line, deadline); err == nil {
 			return reply, nil
 		}
 		if time.Until(deadline) <= time.Second {
@@ -220,12 +259,12 @@ func ask(c *caller, line []byte, deadline time.Time) (izin.Reply, error) {
 	}
 }
 
-func askOnce(c *caller, line []byte, deadline time.Time) (reply izin.Reply, err error) {
+func askOnce(c *caller, jentera string, line []byte, deadline time.Time) (reply izin.Reply, err error) {
 	var conn net.Conn
 	// Socket ada di home pemanggil, jadi bisa berupa symlink ke socket milik root.
 	// Kernel harus memeriksanya dengan hak pemanggil.
 	c.as(func() {
-		conn, err = net.DialTimeout("unix", filepath.Join(c.HomeDir, ".jentera/izin.sock"), 5*time.Second)
+		conn, err = net.DialTimeout("unix", filepath.Join(c.HomeDir, ".jentera", jentera+".sock"), 5*time.Second)
 	})
 	if err != nil {
 		return reply, err

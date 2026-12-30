@@ -12,10 +12,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Satu job saja, supaya tidak menghabiskan jatah runner yang dipakai bersama repo lain.
 jobs:
-  check:
-    name: Kode
+  test:
+    name: Uji
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -26,19 +28,14 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: shellcheck install.sh
-
-  sandbox:
-    name: Uji container Ubuntu ${{ matrix.ubuntu }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        ubuntu: ["22.04", "24.04", "26.04"]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.27.x
-          cache: false
-      - run: python3 test/uji.py ${{ matrix.ubuntu }}
+      - name: Uji di container Ubuntu 22.04, 24.04 dan 26.04
+        run: |
+          declare -A pids
+          for v in 22.04 24.04 26.04; do
+            python3 test/uji.py "$v" > "$RUNNER_TEMP/$v.log" 2>&1 &
+            pids[$v]=$!
+          done
+          failed=0
+          for v in "${!pids[@]}"; do wait "${pids[$v]}" || failed=1; done
+          cat "$RUNNER_TEMP"/*.log
+          exit "$failed"
