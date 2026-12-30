@@ -68,6 +68,8 @@ func (files) Filecmd(r *sftp.Request) error {
 		return known(os.Mkdir(path, 0o755))
 	case "Remove", "Rmdir":
 		return known(os.Remove(path))
+	case "Setstat":
+		return known(setstat(path, r))
 	case "Rename":
 		if target, err := local(r.Target); err != nil {
 			return err
@@ -77,6 +79,24 @@ func (files) Filecmd(r *sftp.Request) error {
 		return files{}.PosixRename(r)
 	}
 	return sftp.ErrSSHFxOpUnsupported
+}
+
+func setstat(path string, r *sftp.Request) error {
+	set, to := r.AttrFlags(), r.Attributes()
+	var errs []error
+	if set.Size {
+		errs = append(errs, os.Truncate(path, int64(to.Size)))
+	}
+	if set.UidGid {
+		errs = append(errs, os.Chown(path, int(to.UID), int(to.GID)))
+	}
+	if set.Permissions {
+		errs = append(errs, os.Chmod(path, to.FileMode()))
+	}
+	if set.Acmodtime {
+		errs = append(errs, os.Chtimes(path, to.AccessTime(), to.ModTime()))
+	}
+	return errors.Join(errs...)
 }
 
 // PosixRename menggantikan file yang sudah ada di tujuan.

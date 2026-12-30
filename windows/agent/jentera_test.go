@@ -238,10 +238,10 @@ func (s *screen) exit() int {
 	case <-time.After(30 * time.Second):
 		s.t.Fatalf("terminal tidak berakhir:\n%q", s.text())
 	}
-	return exitCode(s.err)
+	return sshCode(s.err)
 }
 
-func exitCode(err error) int {
+func sshCode(err error) int {
 	var exit *ssh.ExitError
 	switch {
 	case err == nil:
@@ -301,7 +301,7 @@ func (j *jentera) exec(name string, params any, stdin string) (stdout, stderr st
 		data, _ := json.Marshal(params)
 		name += " " + string(data)
 	}
-	code = exitCode(session.Run(name))
+	code = sshCode(session.Run(name))
 	return out.String(), errs.String(), code
 }
 

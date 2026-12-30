@@ -2,6 +2,7 @@ package agent
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 func isElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
@@ -84,25 +86,7 @@ func environment(extra map[string]string, pathDir string) []string {
 	return env
 }
 
-func getenv(env []string, name string) string {
-	for _, entry := range env {
-		if k, v, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, name) {
-			return v
-		}
-	}
-	return ""
-}
-
-func setenv(env []string, name, value string) []string {
-	if name == "" || strings.ContainsAny(name, "=\x00") || strings.Contains(value, "\x00") {
-		return env
-	}
-	env = slices.DeleteFunc(env, func(entry string) bool {
-		k, _, ok := strings.Cut(entry, "=")
-		return ok && strings.EqualFold(k, name)
-	})
-	return append(env, name+"="+value)
-}
+func sameVariable(a, b string) bool { return strings.EqualFold(a, b) }
 
 // lookPath mencari program seperti cmd.exe, tetapi memakai env dan tidak mencari di dir
 // kecuali kalau name memang berisi path.
@@ -244,6 +228,8 @@ func quoteBatch(arg string) string {
 	return b.String()
 }
 
+func exitCode(state *os.ProcessState) int { return state.ExitCode() }
+
 // job mengumpulkan sebuah proses dan semua turunannya, supaya bisa dihentikan sekaligus.
 type job struct {
 	mu     sync.Mutex
@@ -313,4 +299,20 @@ func startGroup(cmd *exec.Cmd, line command) (*job, error) {
 		_ = windows.AssignProcessToJobObject(j.handle, windows.Handle(handle))
 	})
 	return j, nil
+}
+
+// FindRisks memeriksa komputer ini tanpa menampilkan apa pun dan tanpa meminta password.
+func FindRisks(context.Context) Risks {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE)
+	if err != nil {
+		return Risks{}
+	}
+	defer func() { _ = key.Close() }()
+	// 0 adalah pilihan "Never notify" di pengaturan UAC. Pilihan itu hanya berlaku untuk akun
+	// administrator, yang token sehari-harinya dibatasi.
+	prompt, _, err := key.GetIntegerValue("ConsentPromptBehaviorAdmin")
+	const limited = 3 // TokenElevationTypeLimited
+	var kind, size uint32
+	_ = windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevationType, (*byte)(unsafe.Pointer(&kind)), uint32(unsafe.Sizeof(kind)), &size)
+	return Risks{Admin: err == nil && prompt == 0 && kind == limited}
 }

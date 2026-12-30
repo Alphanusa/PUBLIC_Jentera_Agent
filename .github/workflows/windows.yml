@@ -1,4 +1,4 @@
-name: Windows
+name: Komputer
 
 on:
   push:
@@ -14,11 +14,17 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
-# Terpisah dari ci.yml, supaya perubahan Agent Linux tidak memakai runner Windows.
+# Terpisah dari ci.yml, supaya perubahan Agent untuk server tidak memakai runner Windows.
 jobs:
   test:
-    name: Uji di Windows
-    runs-on: windows-latest
+    name: Uji di ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Linux, os: ubuntu-latest, flags: -race }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
       run:
@@ -31,4 +37,4 @@ jobs:
           go-version: 1.27.x
           cache-dependency-path: windows/go.sum
       - run: go vet ./...
-      - run: go test -v -timeout 5m ./...
+      - run: go test ${{ matrix.flags }} -v -timeout 5m ./...

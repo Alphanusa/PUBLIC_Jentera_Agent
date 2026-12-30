@@ -119,7 +119,7 @@ const (
 	reasonLost      = "Koneksi ke Jentera terputus."
 	reasonNoAnswer  = "Jentera tidak bisa dihubungi."
 	reasonNotProven = "Server di alamat itu tidak bisa membuktikan bahwa ia Jentera yang terdaftar."
-	reasonNoKey     = "Kunci PC tidak bisa dibaca dari penyimpanan rahasia Windows."
+	reasonNoKey     = "Kunci PC tidak bisa dibaca dari penyimpanan rahasia komputer ini."
 )
 
 // verdict adalah alasan sebuah koneksi berakhir.
