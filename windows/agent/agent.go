@@ -1,9 +1,10 @@
-// Package agent membuat PC Windows bisa dikendalikan dari Jentera, tanpa SSH server dan
-// tanpa membuka port: package ini yang menghubungi Jentera, lalu memegang terminalnya.
+// Package agent membuat komputer Windows atau desktop Linux bisa dikendalikan dari Jentera,
+// tanpa SSH server dan tanpa membuka port: package ini yang menghubungi Jentera, lalu
+// memegang terminalnya. Server Linux tidak memakainya, tetapi Jentera Agent dan SSH.
 // Aplikasi desktop Jentera menjalankannya di dalam prosesnya sendiri dan menyediakan
 // tampilannya. Protokolnya ada di docs/agent-windows.md di repo backend.
 //
-// Terminal berjalan sebagai akun Windows yang sedang login. AI di dalamnya bisa membaca
+// Terminal berjalan sebagai akun yang sedang login. AI di dalamnya bisa membaca
 // dan mengubah semua file akun itu, jadi tampilkan peringatan sebelum menyalakannya.
 //
 // Package ini sengaja tidak menyediakan API lewat pipe atau port. Program lain di akun
@@ -38,7 +39,7 @@ import (
 )
 
 var (
-	ErrElevated      = errors.New("aplikasi berjalan sebagai Administrator, jalankan ulang tanpa Administrator")
+	ErrElevated      = errors.New("aplikasi berjalan dengan hak administrator, jalankan ulang sebagai akun biasa")
 	ErrNoSecret      = errors.New("rahasia tidak ada")
 	ErrNotFound      = errors.New("tidak ditemukan")
 	ErrAlreadyLinked = errors.New("PC ini sudah terdaftar di Jentera itu")
@@ -46,9 +47,15 @@ var (
 	ErrEnded         = errors.New("sesi sudah berakhir")
 )
 
-// Supported melaporkan apakah PC ini bisa dikendalikan. Di luar Windows, package ini hanya
-// untuk pengujian: server Linux memakai Jentera Agent dan SSH.
-func Supported() bool { return runtime.GOOS == "windows" }
+// Supported melaporkan apakah komputer ini bisa dikendalikan.
+func Supported() bool { return runtime.GOOS == "windows" || runtime.GOOS == "linux" }
+
+// Risks adalah hak administrator yang bisa didapat AI di komputer ini tanpa popup
+// persetujuan. Tampilkan peringatannya sebelum menyalakan Agent.
+type Risks struct {
+	Admin  bool // sudo tanpa password, atau UAC yang diatur ke "Never notify"
+	Docker bool // akun ini bisa memakai Docker milik root, hanya diperiksa di Linux
+}
 
 // Secrets menyimpan rahasia, misalnya di Windows Credential Manager. Get mengembalikan
 // ErrNoSecret kalau name tidak ada.
@@ -60,7 +67,7 @@ type Secrets interface {
 
 type Options struct {
 	Dir       string // folder data, tanpa rahasia
-	HelperDir string // folder jentera-admin.exe, ditambahkan ke PATH setiap terminal
+	HelperDir string // folder jentera-admin, ditambahkan ke PATH setiap terminal
 	Version   string // versi aplikasi, tampil di Jentera
 	Secrets   Secrets
 	Logger    *slog.Logger
@@ -318,13 +325,13 @@ func (a *Agent) Register(ctx context.Context, address, name, description string,
 			Agent access `json:"agent"`
 		}
 		err := call(ctx, client, http.MethodPost, base.JoinPath("/v1/servers"), map[string]string{
-			"platform": "windows", "name": name, "description": description, "public_key": publicKey}, &reply)
+			"platform": runtime.GOOS, "name": name, "description": description, "public_key": publicKey}, &reply)
 		return reply.Agent.saved(base, reply.Server.Name), err
 	})
 }
 
-// ReplaceKey memakai PC ini untuk server Windows yang sudah ada di Jentera, misalnya
-// setelah aplikasi dipasang ulang. PC yang tadinya memakai server itu tidak bisa
+// ReplaceKey memakai PC ini untuk server yang sudah pernah didaftarkan dengan Register,
+// misalnya setelah aplikasi dipasang ulang. PC yang tadinya memakai server itu tidak bisa
 // tersambung lagi.
 func (a *Agent) ReplaceKey(ctx context.Context, address, serverID, serverName string, client *http.Client) (Link, error) {
 	base, err := parseAddress(address)

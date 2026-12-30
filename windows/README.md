@@ -1,19 +1,21 @@
-# Agent Windows
+# Agent untuk komputer Windows dan desktop Linux
 
-Package Go yang membuat PC Windows bisa dikendalikan dari Jentera. Package ini bukan program tersendiri: aplikasi desktop Jentera menjalankannya di dalam prosesnya sendiri dan menyediakan tampilannya (menu "PC ini").
+Package Go yang membuat komputer Windows atau desktop Linux bisa dikendalikan dari Jentera. Package ini bukan program tersendiri: aplikasi desktop Jentera menjalankannya di dalam prosesnya sendiri dan menyediakan tampilannya (menu "Komputer ini"). Folder ini tetap bernama `windows` karena alamat import-nya sudah dipakai aplikasi desktop.
+
+Server Linux tidak memakai package ini. Untuk server, lihat [README utama](../README.md).
 
 | Path | Isi |
 |---|---|
-| `agent` | Pendaftaran PC, koneksi ke Jentera, terminal, dan file |
-| `cmd/jentera-admin` | Program kecil untuk menjalankan satu command sebagai Administrator lewat popup UAC |
+| `agent` | Pendaftaran komputer, koneksi ke Jentera, terminal, file, dan pemeriksaan risiko |
+| `cmd/jentera-admin` | Program kecil untuk menjalankan satu command sebagai administrator lewat popup UAC atau polkit |
 
 ## Cara kerja
 
-- PC yang menghubungi Jentera, lewat WebSocket keluar. Tidak ada SSH server yang dipasang, port yang dibuka, atau akun Windows baru.
-- Di dalam WebSocket itu, pesannya memakai format protokol SSH. Kedua pihak saling memeriksa kunci, sehingga PC hanya menerima perintah dari Jentera tempat ia didaftarkan.
-- Satu PC bisa terdaftar di beberapa Jentera. Kunci, terminal, dan sakelarnya terpisah, dan satu Jentera tidak bisa melihat terminal milik Jentera lain.
+- Komputer yang menghubungi Jentera, lewat WebSocket keluar. Tidak ada SSH server yang dipasang, port yang dibuka, atau akun baru.
+- Di dalam WebSocket itu, pesannya memakai format protokol SSH. Kedua pihak saling memeriksa kunci, sehingga komputer hanya menerima perintah dari Jentera tempat ia didaftarkan.
+- Satu komputer bisa terdaftar di beberapa Jentera. Kunci, terminal, dan sakelarnya terpisah, dan satu Jentera tidak bisa melihat terminal milik Jentera lain.
 - Pendaftaran memakai login Jentera yang sudah ada di aplikasi desktop. User butuh izin `server:write`.
-- Orang di depan PC bisa melihat semua terminal yang dibuka Jentera, mengambil alih, dan menghentikannya.
+- Orang di depan komputer bisa melihat semua terminal yang dibuka Jentera, mengambil alih, dan menghentikannya.
 
 Protokolnya dijelaskan di `docs/agent-windows.md` di repo backend.
 
@@ -22,27 +24,42 @@ Protokolnya dijelaskan di `docs/agent-windows.md` di repo backend.
 ```go
 a, err := agent.New(agent.Options{
 	Dir:       dir,       // folder data, tidak berisi rahasia
-	HelperDir: helperDir, // folder jentera-admin.exe
+	HelperDir: helperDir, // folder jentera-admin
 	Version:   version,
-	Secrets:   secrets,   // Windows Credential Manager
+	Secrets:   secrets,   // Windows Credential Manager, atau Secret Service di Linux
 })
 err = a.Start(ctx)
 link, err := a.Register(ctx, "https://jentera.contoh.id", "PC Studio", "", loggedInClient)
+risks := agent.FindRisks(ctx) // tampilkan peringatannya sebelum menyalakan
 err = a.SetEnabled(true)
 ```
 
-`jentera-admin.exe` harus dibuat dan dipasang bersama aplikasi desktop:
+`jentera-admin` harus dibuat dan dipasang bersama aplikasi desktop:
 
 ```bash
 GOOS=windows go build -o jentera-admin.exe github.com/alphanusa/public_jentera_agent/windows/cmd/jentera-admin
+GOOS=linux go build -o jentera-admin github.com/alphanusa/public_jentera_agent/windows/cmd/jentera-admin
 ```
+
+## Hak administrator
+
+`jentera-admin COMMAND` memunculkan popup milik sistem di komputer itu: UAC di Windows, polkit di Linux. Popup-nya memperlihatkan command yang diminta (di UAC lewat "Tampilkan detail"), dan password hanya diketik di popup itu, tidak pernah lewat Jentera. Di Linux, program ini membutuhkan `pkexec` dan desktop yang menyediakan popup polkit, misalnya GNOME atau KDE. Tanpa popup, command ditolak.
+
+`agent.FindRisks` mencari jalan ke hak administrator yang tidak melewati popup:
+
+| Nilai | Artinya |
+|---|---|
+| `Admin` | `sudo` di Linux tidak meminta password, atau UAC di Windows diatur ke "Never notify" |
+| `Docker` | Akun ini bisa memakai Docker milik root di Linux, yang setara dengan hak root |
+
+Pemeriksaan ini tidak menampilkan apa pun dan tidak meminta password.
 
 ## Batasan
 
-- AI di dalam terminal bisa membaca dan mengubah semua file akun Windows yang sedang login. Tampilkan peringatan sebelum menyalakannya.
+- AI di dalam terminal bisa membaca dan mengubah semua file akun yang sedang login. Tampilkan peringatan sebelum menyalakannya.
 - Terminal berhenti kalau aplikasi desktop ditutup atau diperbarui.
-- Agent menolak menyala kalau aplikasi desktop berjalan sebagai Administrator.
-- Command yang sudah disetujui lewat UAC berjalan sebagai Administrator. Menghentikan terminalnya belum tentu menghentikan program yang dibuka command itu.
+- Agent menolak menyala kalau aplikasi desktop berjalan sebagai Administrator atau root.
+- Command yang sudah disetujui berjalan sebagai administrator. Menghentikan terminalnya belum tentu menghentikan program yang dibuka command itu.
 - `.exe` tanpa tanda tangan bisa memunculkan peringatan SmartScreen.
 
 ## Pengujian
@@ -52,4 +69,4 @@ cd windows
 go test ./...
 ```
 
-Tesnya memakai Jentera tiruan. Di Linux, tes berjalan dengan `sh` untuk memeriksa protokolnya saja. ConPTY, PowerShell, dan `jentera-admin` hanya diuji di Windows, lewat `.github/workflows/windows.yml`. Popup UAC tidak bisa dijawab di CI, jadi harus dicoba manual di PC.
+Tesnya memakai Jentera tiruan, dan berjalan di Windows dan Linux lewat `.github/workflows/windows.yml`. Popup UAC dan polkit tidak bisa dijawab di CI, jadi harus dicoba manual.

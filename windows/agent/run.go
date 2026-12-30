@@ -64,5 +64,5 @@ func (s *session) run(ctx context.Context, params []byte) int {
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
 		return s.fail(exitFailed, "%v", err)
 	}
-	return cmd.ProcessState.ExitCode()
+	return exitCode(cmd.ProcessState)
 }
