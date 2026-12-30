@@ -30,9 +30,12 @@ jobs:
       - run: shellcheck install.sh
       - name: Uji di container Ubuntu 22.04, 24.04 dan 26.04
         run: |
+          declare -A pids
           for v in 22.04 24.04 26.04; do
-            (python3 test/uji.py "$v" > "$RUNNER_TEMP/$v.log" 2>&1; echo $? > "$RUNNER_TEMP/$v.exit") &
+            python3 test/uji.py "$v" > "$RUNNER_TEMP/$v.log" 2>&1 &
+            pids[$v]=$!
           done
-          wait
+          failed=0
+          for v in "${!pids[@]}"; do wait "${pids[$v]}" || failed=1; done
           cat "$RUNNER_TEMP"/*.log
-          test "$(cat "$RUNNER_TEMP"/*.exit | sort -u)" = 0
+          exit "$failed"

@@ -406,9 +406,13 @@ remove_all() {
     return
   fi
   for id in $(jenteras); do rm -rf "/etc/jentera/${id:?}"; done
-  pkill -KILL -u "$NAME" || true
+  # Diulang, karena proses bisa berhenti belakangan atau sempat membuat proses baru.
+  for _ in {1..20}; do
+    pkill -KILL -u "$NAME" || break
+    sleep 0.5
+  done
+  if pgrep -u "$NAME" >/dev/null; then say "PERINGATAN: masih ada proses milik $NAME yang berjalan."; fi
   if confirm "Hapus juga user $NAME beserta seluruh isi home-nya?" n; then
-    sleep 1 # proses yang baru dihentikan bisa menahan userdel
     userdel --remove "$NAME" 2>/dev/null || die "user $NAME tidak bisa dihapus, tetapi sudah tidak bisa masuk"
     rm -rf /etc/jentera
     say "Jentera dan user $NAME dihapus."
