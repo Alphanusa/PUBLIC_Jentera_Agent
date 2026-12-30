@@ -163,6 +163,10 @@ func shell(env []string) []string {
 	return []string{path, "-NoLogo"}
 }
 
+// scriptEnd meneruskan kegagalan command terakhir, seperti sh. Tanpa ini, exit code dari
+// -File tetap 0 walaupun, misalnya, "npm test" gagal.
+const scriptEnd = "\r\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\r\n"
+
 // scriptArgv menyimpan teks PowerShell ke file sementara. Lewat command line, panjangnya
 // terbatas dan error-nya keluar sebagai XML.
 func scriptArgv(script string) (argv []string, cleanup func(), err error) {
@@ -173,7 +177,7 @@ func scriptArgv(script string) (argv []string, cleanup func(), err error) {
 	cleanup = func() { _ = os.Remove(f.Name()) }
 	// Tanpa BOM, Windows PowerShell membaca file sebagai ANSI. Tanpa OutputEncoding,
 	// output yang dialihkan memakai code page lama.
-	_, err = f.WriteString("\ufeff[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'\r\n" + script)
+	_, err = f.WriteString("\ufeff[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'\r\n" + script + scriptEnd)
 	if err := errors.Join(err, f.Close()); err != nil {
 		cleanup()
 		return nil, nil, err

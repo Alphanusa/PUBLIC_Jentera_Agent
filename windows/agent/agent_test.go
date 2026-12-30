@@ -465,6 +465,17 @@ func TestRun(t *testing.T) {
 		if out != "<satu>\r\né ✓\r\n" || stderr != "salah\r\n" || code != 5 {
 			t.Errorf("%q %q %d", out, stderr, code)
 		}
+		for script, want := range map[string]int{
+			"cmd /c exit 3":                3,
+			"cmd /c exit 3; 'lanjut'":      0,
+			"Get-Item C:\\tidak-ada":       1,
+			"throw 'x'":                    1,
+			"'selesai' # tanpa baris baru": 0,
+		} {
+			if _, _, code := j.exec("jentera-run", map[string]any{"script": script}, ""); code != want {
+				t.Errorf("%s: %d, seharusnya %d", script, code, want)
+			}
+		}
 		if out, _, code := j.exec("jentera-run", map[string]any{"argv": []string{"git", "--version"}}, ""); !strings.HasPrefix(out, "git version") || code != 0 {
 			t.Errorf("%q %d", out, code)
 		}
