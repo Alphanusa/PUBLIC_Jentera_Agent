@@ -25,6 +25,15 @@ type Request struct {
 	Argv      []string `json:"argv"`       // command persis seperti yang diketik
 	ExpiresAt int64    `json:"expires_at"` // detik Unix menurut jam server
 	Reason    string   `json:"reason,omitempty"`
+	// SessionID adalah ID sesi Jentera menurut pemanggil, dari JENTERA_SESSION.
+	// Pemanggil bisa mengisinya sesuka hati, jadi ini hanya petunjuk.
+	SessionID string `json:"session_id,omitempty"`
+	// LoginID adalah nomor login SSH asal pemanggil, dibaca bagian root dari kernel
+	// (/proc/self/sessionid). Pemanggil tidak bisa menggantinya, tetapi bisa menyuruh
+	// proses di login lain, karena semua sesi memakai user OS yang sama. Pakai untuk
+	// menandai SessionID yang tidak cocok, jangan sebagai dasar izin. Kosong kalau
+	// server tidak mencatatnya. Nomornya mulai lagi setelah reboot.
+	LoginID string `json:"login_id,omitempty"`
 	// WritableArgs adalah argumen berupa path yang masih bisa diubah User setelah
 	// izin diberikan. Ini peringatan untuk layar izin, bukan batas keamanan:
 	// path di dalam teks `bash -c` tidak terdeteksi.

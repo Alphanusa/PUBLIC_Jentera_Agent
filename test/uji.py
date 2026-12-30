@@ -168,6 +168,19 @@ class Uji:
         r = self.ssh("jentera-sudo id -u")
         self.ok("izin sudo berfungsi setelah reboot", r.stdout.strip().endswith("\n0"), r.stdout)
 
+        # Nomor login dari kernel membuka ID sesi yang dipalsukan dari login lain.
+        def login(command):
+            r = self.ssh(f"cat /proc/self/sessionid; echo; {command}")
+            return r.stdout.split()[0], self.requests()[-1]
+        id_a, a = login("JENTERA_SESSION=sesi_a jentera-sudo id")
+        id_b, b = login("JENTERA_SESSION=sesi_a setsid -w jentera-sudo id")
+        self.ok("nomor login sesuai dengan login SSH-nya", a.get("login_id") == id_a and a["session_id"] == "sesi_a", (id_a, a))
+        self.ok("ID sesi palsu dari login lain terlihat", id_a != id_b and b.get("login_id") == id_b
+                and b["session_id"] == "sesi_a", (id_a, id_b, b))
+        id_c, c = login("for v in 0 4294967295; do echo $v > /proc/self/loginuid; echo $v > /proc/self/sessionid; done "
+                        "2>/dev/null; jentera-sudo id")
+        self.ok("nomor login tidak bisa diganti jentera", c.get("login_id") == id_c, (id_c, c))
+
     def uji_instalasi(self):
         print(" Instalasi")
         url = self.link()
@@ -206,6 +219,13 @@ class Uji:
         r = self.ssh("jentera-sudo -r 'cek user' id -u")
         self.ok("disetujui: jalan sebagai root", r.returncode == 0 and r.stdout.strip().endswith("\n0"), r.stdout)
         req = self.requests()[-1]
+        self.ok("tanpa JENTERA_SESSION: asal sesi kosong", "session_id" not in req, req)
+        self.ssh("JENTERA_SESSION=sesi_1 jentera-sudo -r alasan id")
+        named = self.requests()[-1]
+        self.ok("ID sesi ikut dikirim", named.get("session_id") == "sesi_1" and named["reason"] == "alasan"
+                and named["argv"] == ["id"], named)
+        r = self.ssh("JENTERA_SESSION='a b' jentera-sudo id")
+        self.ok("ID sesi yang tidak valid ditolak", r.returncode == 2 and self.requests()[-1] == named, r.stdout)
         self.ok("permintaan memuat command, server, user dan alasan", req["argv"] == ["id", "-u"] and req["user"] == "jentera"
                 and req["server_id"] == "server-uji" and req["reason"] == "cek user", req)
         r = self.ssh("jentera-sudo bash -c 'exit 7'")

@@ -3,6 +3,8 @@
 //
 //	jentera-sudo [-r alasan] command [argumen...]
 //
+// JENTERA_SESSION di environment, kalau ada, ikut dikirim sebagai asal sesi.
+//
 // Program ini dipanggil user biasa, lalu memanggil dirinya sendiri lewat sudo.
 // Bagian user memegang ujung pipe yang menjadi stdin bagian root. Kalau bagian user
 // berhenti karena apa pun, pipe tertutup dan bagian root membatalkan command. Sinyal
@@ -26,6 +28,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,14 +60,22 @@ func main() {
 		return
 	}
 	if os.Geteuid() != 0 {
-		os.Exit(runViaSudo(os.Args[1:]))
+		args := os.Args[1:]
+		if id := os.Getenv("JENTERA_SESSION"); id != "" {
+			// sudo membuang environment, jadi nilainya dikirim sebagai argumen.
+			args = append([]string{"-s", id}, args...)
+		}
+		os.Exit(runViaSudo(args))
 	}
 	var command cancellable
 	go command.watch()
 
-	reason, argv := parseArgs(os.Args[1:])
+	session, reason, argv := parseArgs(os.Args[1:])
 	if len(argv) == 0 {
 		fail(2, "pemakaian: jentera-sudo [-r alasan] command [argumen...]")
+	}
+	if !validSession.MatchString(session) {
+		fail(2, "JENTERA_SESSION tidak valid")
 	}
 
 	limit, err := time.ParseDuration(timeout)
@@ -111,6 +122,8 @@ func main() {
 		Argv:      argv,
 		ExpiresAt: deadline.Unix(),
 		Reason:    reason,
+		SessionID: session,
+		LoginID:   loginID(),
 	}
 	for _, arg := range argv[1:] {
 		if path := pathIn(arg); path != "" && caller.canChange(path) {
@@ -161,14 +174,30 @@ func runViaSudo(args []string) int {
 	return exitCode(cmd.ProcessState)
 }
 
-func parseArgs(args []string) (reason string, argv []string) {
+var validSession = regexp.MustCompile(`^[A-Za-z0-9_-]{0,64}$`)
+
+// loginID membaca nomor sesi audit. Kernel memberikannya saat login SSH, lalu
+// mewariskannya ke semua proses turunan, termasuk lewat sudo dan setsid.
+func loginID() string {
+	const unset = "4294967295"
+	text, err := os.ReadFile("/proc/self/sessionid")
+	if id := strings.TrimSpace(string(text)); err == nil && id != unset {
+		return id
+	}
+	return ""
+}
+
+func parseArgs(args []string) (session, reason string, argv []string) {
+	if len(args) >= 2 && args[0] == "-s" {
+		session, args = args[1], args[2:]
+	}
 	if len(args) >= 2 && args[0] == "-r" {
 		reason, args = args[1], args[2:]
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
-	return reason, args
+	return session, reason, args
 }
 
 // ask mengirim permintaan dan menunggu jawaban sampai deadline. Jika koneksi ke

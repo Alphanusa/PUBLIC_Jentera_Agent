@@ -10,7 +10,7 @@ Rancangannya jalan di Ubuntu 22.04, 24.04 dan 26.04, termasuk dengan sudo-rs yan
 
 1. Agent menjalankan `jentera-sudo -r "alasan" command argumen`.
 2. `jentera-sudo` memanggil dirinya sendiri lewat `sudo`. Aturan sudoers hanya mengizinkan program ini.
-3. Bagian root membuat permintaan berisi nonce acak, ID server, user, command persis, program yang akan dijalankan dan waktu kedaluwarsa.
+3. Bagian root membuat permintaan berisi nonce acak, ID server, user, asal sesi, command persis, program yang akan dijalankan dan waktu kedaluwarsa.
 4. Permintaan dikirim ke `~/.jentera/izin.sock`. Jentera meneruskan socket ini lewat koneksi SSH-nya dengan `ssh -R`.
 5. Jentera menandatangani **byte permintaan itu persis seperti yang diterima** dengan kunci Ed25519.
 6. Bagian root memeriksa tanda tangan terhadap permintaan yang ia simpan sendiri, lalu menjalankan command.
@@ -18,6 +18,23 @@ Rancangannya jalan di Ubuntu 22.04, 24.04 dan 26.04, termasuk dengan sudo-rs yan
 Izin yang dibuat untuk command, server atau pemanggilan lain tidak akan cocok dengan permintaan yang disimpan. Karena nonce-nya baru setiap kali, izin otomatis sekali pakai dan server tidak perlu menyimpan daftar izin yang sudah dipakai.
 
 "Selalu izinkan command persis ini" tidak menyimpan apa pun di server. Jentera menandatangani setiap pemanggilan secara otomatis, sehingga tombol darurat langsung menahannya.
+
+## Asal sesi
+
+Permintaan membawa dua keterangan supaya layar persetujuan bisa menampilkan sesi dan AI yang meminta:
+
+| Field | Sumber | Bisa dipalsukan agent |
+|---|---|---|
+| `session_id` | Environment `JENTERA_SESSION`, diisi Jentera saat membuka sesi. Huruf, angka, `_` dan `-`, paling panjang 64 karakter | Ya |
+| `login_id` | Nomor login SSH dari kernel, `/proc/self/sessionid`, dibaca bagian root | Tidak secara langsung, lihat di bawah |
+
+Yang harus dilakukan Jentera:
+
+1. Buka setiap sesi lewat login SSH tersendiri, dengan `JENTERA_SESSION` di environment. Kalau memakai tmux, jalankan server tmux terpisah untuk tiap sesi (`tmux -L ID`), karena semua proses di satu server tmux mewarisi login yang memulainya.
+2. Saat membuka sesi, baca `/proc/self/sessionid` dan simpan bersama ID sesinya. Nomor ini mulai lagi setelah reboot, jadi simpan juga `/proc/sys/kernel/random/boot_id`.
+3. Saat permintaan datang, cocokkan `login_id` dengan nomor milik `session_id`. Kalau berbeda, tampilkan "asal sesi tidak cocok". Kalau `login_id` kosong, tampilkan "asal sesi tidak bisa diperiksa".
+
+Keduanya bukan dasar izin. Semua sesi memakai user OS yang sama, jadi agent di satu sesi bisa menyuruh proses di sesi lain, misalnya lewat socket tmux, dan permintaannya akan terlihat berasal dari sesi itu. Pemisahan yang sungguhan membutuhkan user OS berbeda untuk tiap sesi. `login_id` kosong di server yang tidak mencatat audit, misalnya di dalam container.
 
 ## Yang diuji
 
@@ -30,7 +47,7 @@ Daftar lengkap ada di `test/uji.py`, dan setiap kasus mencetak `LULUS` atau `GAG
 | Penolakan | Ditolak user, tanpa tanda tangan, kunci lain, command lain, server lain, izin dipakai ulang, kedaluwarsa, SSH putus |
 | Melewati batas | Mengubah file root, menambah key login, sudo langsung, mengganti program, PATH, stdin, environment, ulimit, terminal, symlink socket |
 | Instalasi ulang | Hasil sama, pengaturan dipertahankan, sudo dicabut, username lama, pengaturan SSH bentrok |
-| systemd | Pemasangan di server dengan systemd, lalu izin sudo setelah reboot |
+| systemd | Pemasangan di server dengan systemd, lalu izin sudo dan nomor login setelah reboot |
 
 ## Perubahan dari spesifikasi
 
@@ -45,6 +62,8 @@ Daftar lengkap ada di `test/uji.py`, dan setiap kasus mencetak `LULUS` atau `GAG
 | Tidak dibahas | Root yang membuka file di home `jentera` bisa dibelokkan dengan symlink | Socket dibuka dan foldernya dibuat dengan hak user `jentera` |
 
 File tambahan yang tidak ada di daftar spesifikasi: `/etc/jentera/user`, `/etc/jentera/server-id`, `/etc/jentera/versi`.
+
+Permintaan juga membawa `session_id` dan `login_id`, yang belum ada di spesifikasi.
 
 ## Akibat bagi pemakaian
 
