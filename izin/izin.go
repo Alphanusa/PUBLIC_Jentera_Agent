@@ -60,7 +60,7 @@ func Verify(key ed25519.PublicKey, request []byte, signature string) bool {
 	return err == nil && ed25519.Verify(key, message(request), sig)
 }
 
-// ParsePublicKey membaca isi /etc/jentera/izin.pub: 32 byte Ed25519 dalam base64.
+// ParsePublicKey membaca isi /etc/jentera/ID/izin.pub: 32 byte Ed25519 dalam base64.
 func ParsePublicKey(text string) (ed25519.PublicKey, error) {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
 	if err != nil || len(key) != ed25519.PublicKeySize {
