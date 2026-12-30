@@ -32,18 +32,20 @@ func startPTY(line command, dir string, env []string, z size) (ptyFile, error) {
 	_ = f.Close()
 	if err != nil {
 		go func() { _ = cmd.Wait() }()
-		_ = p.Kill()
+		_ = p.group.kill()
 		return nil, err
 	}
 	p.File = os.NewFile(uintptr(fd), "pty")
 	go func() {
 		_ = cmd.Wait()
-		// Read berakhir sendiri setelah output terakhir, kecuali kalau ada proses latar
-		// belakang yang ditinggal.
-		_ = p.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		p.finish()
 	}()
 	return p, nil
 }
+
+// finish mengakhiri Read. Read berakhir sendiri setelah output terakhir, kecuali kalau masih
+// ada proses yang memegang terminal.
+func (p *unixPTY) finish() { _ = p.SetReadDeadline(time.Now().Add(300 * time.Millisecond)) }
 
 func (p *unixPTY) Resize(z size) error {
 	conn, err := p.SyscallConn()
@@ -59,5 +61,14 @@ func (p *unixPTY) Resize(z size) error {
 	return err
 }
 
-func (p *unixPTY) Kill() error { return p.group.kill() }
-func (p *unixPTY) Close()      { _ = p.File.Close() }
+// Kill tidak bisa menghentikan command yang berjalan sebagai root lewat sudo. Command itu
+// menerima SIGHUP dari sistem saat terminalnya ditutup.
+func (p *unixPTY) Kill() error {
+	defer p.finish()
+	return p.group.kill()
+}
+
+func (p *unixPTY) Close() {
+	p.group.close()
+	_ = p.File.Close()
+}

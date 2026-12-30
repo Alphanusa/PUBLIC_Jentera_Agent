@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -82,6 +83,7 @@ func loginPath() string {
 	g := newGroup(cmd)
 	cmd.Cancel = func() error { return g.kill() }
 	_ = cmd.Run()
+	_ = g.kill() // misalnya ssh-agent yang dijalankan .bashrc setiap kali dibaca
 	for line := range strings.Lines(out.String()) {
 		if found, ok := strings.CutPrefix(strings.TrimSpace(line), "JENTERA_PATH="); ok && found != "" {
 			path, keep = found, time.Minute
@@ -135,13 +137,14 @@ func exitCode(state *os.ProcessState) int {
 // dari tanda di environment, karena proses seperti dev server sering memisahkan diri dengan
 // setsid.
 type group struct {
-	cmd  *exec.Cmd
-	mark string
+	cmd    *exec.Cmd
+	mark   string
+	closed atomic.Bool
 }
 
 // newGroup menyiapkan cmd yang belum dijalankan.
 func newGroup(cmd *exec.Cmd) *group {
-	g := &group{cmd, "JENTERA_GROUP=" + newID()}
+	g := &group{cmd: cmd, mark: "JENTERA_GROUP=" + newID()}
 	cmd.Env = append(cmd.Environ(), g.mark)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return g
@@ -152,11 +155,16 @@ func startGroup(cmd *exec.Cmd, _ command) (*group, error) {
 	return g, cmd.Start()
 }
 
-func (*group) close() {}
+// close melepas grup tanpa menghentikan proses yang masih ada. Setelah ini nomor prosesnya
+// bisa dipakai program lain, jadi kill tidak boleh berbuat apa-apa lagi.
+func (g *group) close() { g.closed.Store(true) }
 
 // kill menghentikan semua anggota yang boleh dihentikan akun ini. Program yang sudah
 // disetujui berjalan sebagai root tidak termasuk.
 func (g *group) kill() error {
+	if g.closed.Load() {
+		return nil
+	}
 	for deadline := time.Now().Add(killTimeout); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		left := false
 		for _, pid := range g.members() {
