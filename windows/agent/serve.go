@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -171,10 +170,8 @@ func (s *session) serve(ctx context.Context, requests <-chan *ssh.Request) {
 }
 
 func (s *session) sftp() int {
-	server, err := sftp.NewServer(s.ch, sftp.WithServerWorkingDirectory(home()), sftp.WindowsRootEnumeratesDrives())
-	if err != nil {
-		return exitFailed
-	}
+	server := newFileServer(s.ch)
+	defer func() { _ = server.Close() }()
 	if err := server.Serve(); err != nil && !errors.Is(err, io.EOF) {
 		return exitFailed
 	}

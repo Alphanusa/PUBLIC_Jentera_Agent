@@ -27,6 +27,7 @@ func home() string {
 
 func toWire(path string) string   { return path }
 func fromWire(path string) string { return path }
+func drives() []string            { return nil }
 
 func environment(extra map[string]string, pathDir string) []string {
 	env := os.Environ()

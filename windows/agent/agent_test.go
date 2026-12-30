@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -463,6 +465,19 @@ func TestRun(t *testing.T) {
 		if out != "<satu>\r\né ✓\r\n" || stderr != "salah\r\n" || code != 5 {
 			t.Errorf("%q %q %d", out, stderr, code)
 		}
+		for script, want := range map[string]int{
+			"cmd /c exit 3":                            3,
+			"cmd /c exit 3; 'lanjut'":                  0,
+			"Get-Item C:\\tidak-ada":                   1,
+			`cmd /c "echo catatan 1>&2" 2>&1`:          0,
+			`cmd /c "echo catatan 1>&2 & exit 4" 2>&1`: 4,
+			"throw 'x'":                                1,
+			"'selesai' # tanpa baris baru":             0,
+		} {
+			if _, _, code := j.exec("jentera-run", map[string]any{"script": script}, ""); code != want {
+				t.Errorf("%s: %d, seharusnya %d", script, code, want)
+			}
+		}
 		if out, _, code := j.exec("jentera-run", map[string]any{"argv": []string{"git", "--version"}}, ""); !strings.HasPrefix(out, "git version") || code != 0 {
 			t.Errorf("%q %d", out, code)
 		}
@@ -540,12 +555,87 @@ func TestFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
-	if got, err := io.ReadAll(f); err != nil || string(got) != "isi baru" {
+	got, err := io.ReadAll(f)
+	if err := errors.Join(err, f.Close()); err != nil || string(got) != "isi baru" { // file terbuka tidak bisa dipindah di Windows
 		t.Errorf("%q %v", got, err)
 	}
 	if list, err := client.ReadDir(dir); err != nil || len(list) != 1 || list[0].Name() != "lama.txt" {
 		t.Error(list, err)
+	}
+	if _, err := client.OpenFile(dir+"/lama.txt", os.O_CREATE|os.O_EXCL|os.O_WRONLY); err == nil {
+		t.Error("O_EXCL menimpa file")
+	}
+	if err := client.Mkdir(dir + "/folder [1] é"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rename(dir+"/lama.txt", dir+"/folder [1] é"); err == nil {
+		t.Error("rename menimpa yang sudah ada")
+	}
+	if err := client.Rename(dir+"/lama.txt", dir+"/folder [1] é/isi.txt"); err != nil {
+		t.Error(err)
+	}
+	if err := client.RemoveDirectory(dir + "/folder [1] é"); err == nil {
+		t.Error("folder yang masih berisi terhapus")
+	}
+	if _, err := client.Lstat(dir + "/tidak/ada"); !errors.Is(err, os.ErrNotExist) {
+		t.Error("path yang tidak ada:", err)
+	}
+	if info, err := client.Stat("/"); err != nil || !info.IsDir() {
+		t.Error("akar:", info, err)
+	}
+	if runtime.GOOS == "windows" {
+		testWindowsFiles(t, j, client, dir)
+	}
+}
+
+// testWindowsFiles memeriksa hal yang berbeda di Windows. dir berisi "folder [1] é/isi.txt".
+func testWindowsFiles(t *testing.T, j *jentera, client *sftp.Client, dir string) {
+	drives, err := client.ReadDir("/")
+	if err != nil || !slices.ContainsFunc(drives, func(i os.FileInfo) bool { return i.IsDir() && i.Name() == dir[1:3] }) {
+		t.Errorf("drive %s tidak ada di %v: %v", dir[1:3], drives, err)
+	}
+	if _, err := client.Lstat("/Windows"); !errors.Is(err, os.ErrNotExist) {
+		t.Error("path tanpa drive:", err)
+	}
+
+	for from, to := range map[string]string{"/folder [1] é": "/salinan", "/folder [1] é/isi.txt": "/salinan.txt"} {
+		_, stderr, code := j.exec("jentera-run", map[string]any{
+			"script": "$ErrorActionPreference = 'Stop'; Copy-Item -LiteralPath $env:DARI -Destination $env:KE -Recurse -Force",
+			"env":    map[string]string{"DARI": fromWire(dir + from), "KE": fromWire(dir + to)}}, "")
+		if code != 0 {
+			t.Errorf("menyalin %s: %d %s", from, code, stderr)
+		}
+	}
+	for _, name := range []string{"/salinan/isi.txt", "/salinan.txt"} {
+		if got, err := os.ReadFile(fromWire(dir + name)); string(got) != "isi baru" {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+
+	locked := dir + "/salinan.txt"
+	if err := os.Chmod(fromWire(locked), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.OpenFile(locked, os.O_WRONLY); !errors.Is(err, os.ErrPermission) {
+		t.Error("file read-only:", err)
+	}
+
+	// pnpm memakai junction untuk isi node_modules.
+	junction := dir + "/junction"
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", fromWire(junction), fromWire(dir+"/salinan")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if info, err := client.Lstat(junction); err != nil || info.Mode().Type() != os.ModeSymlink {
+		t.Error("junction:", info, err)
+	}
+	if target, err := client.ReadLink(junction); err != nil || !strings.EqualFold(target, dir+"/salinan") {
+		t.Errorf("tujuan junction: %q %v", target, err)
+	}
+	if err := client.Remove(junction); err != nil {
+		t.Error(err)
+	}
+	if _, err := client.Stat(dir + "/salinan/isi.txt"); err != nil {
+		t.Error("menghapus junction ikut menghapus isinya:", err)
 	}
 }
 
