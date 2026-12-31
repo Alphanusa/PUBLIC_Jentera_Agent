@@ -15,6 +15,7 @@ Server Linux tidak memakai package ini. Untuk server, lihat [README utama](../RE
 - Di dalam WebSocket itu, pesannya memakai format protokol SSH. Kedua pihak saling memeriksa kunci, sehingga komputer hanya menerima perintah dari Jentera tempat ia didaftarkan.
 - Satu komputer bisa terdaftar di beberapa Jentera. Kunci, terminal, dan sakelarnya terpisah, dan satu Jentera tidak bisa melihat terminal milik Jentera lain.
 - Pendaftaran memakai login Jentera yang sudah ada di aplikasi desktop. User butuh izin `server:write`.
+- Komputer punya satu folder project, tempat AI menaruh pekerjaannya, bawaannya `projects` di folder home. Aplikasi desktop menggantinya dengan `SetProjectFolder`, dan semua Jentera yang tersambung langsung membacanya lagi. Ini bukan batas: AI tetap bisa membuka folder lain milik akun itu.
 - Orang di depan komputer bisa melihat semua terminal yang dibuka Jentera, mengambil alih, dan menghentikannya.
 
 Protokolnya dijelaskan di `docs/agent-windows.md` di repo backend.

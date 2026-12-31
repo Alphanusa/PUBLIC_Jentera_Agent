@@ -33,7 +33,7 @@ const (
 	closeReplaced = 4409
 )
 
-// link adalah satu Jentera. Isinya dijaga Agent.mu, kecuali sync.
+// link adalah satu Jentera. Isinya dijaga Agent.mu, kecuali sync dan reread.
 type link struct {
 	saved  saved
 	status string // kosong berarti StatusOff
@@ -42,10 +42,11 @@ type link struct {
 	cancel context.CancelFunc // nil kalau tidak sedang dijalankan
 	done   chan struct{}      // ditutup saat run terakhir selesai
 	sync   chan struct{}      // ada perubahan yang mungkin perlu dikabarkan ke Jentera
+	reread chan struct{}      // Jentera perlu membaca ulang keterangan komputer ini
 }
 
 func newLink(s saved) *link {
-	return &link{saved: s, since: time.Now(), sync: make(chan struct{}, 1)}
+	return &link{saved: s, since: time.Now(), sync: make(chan struct{}, 1), reread: make(chan struct{}, 1)}
 }
 
 func (l *link) view(enabled bool) Link {

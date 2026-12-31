@@ -130,8 +130,9 @@ type saved struct {
 }
 
 type settings struct {
-	Enabled bool    `json:"enabled"`
-	Links   []saved `json:"links"`
+	Enabled       bool    `json:"enabled"`
+	ProjectFolder string  `json:"project_folder,omitempty"`
+	Links         []saved `json:"links"`
 }
 
 type Agent struct {
@@ -144,6 +145,7 @@ type Agent struct {
 	mu        sync.Mutex
 	ctx       context.Context // nil sebelum Start
 	enabled   bool
+	projects  string // folder project, kosong berarti bawaannya
 	links     []*link
 	terminals map[string]*terminal
 	subs      map[chan struct{}]struct{}
@@ -171,7 +173,7 @@ func New(o Options) (*Agent, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("%s: %w", a.file(), err)
 	}
-	a.enabled = s.Enabled
+	a.enabled, a.projects = s.Enabled, s.ProjectFolder
 	for _, l := range s.Links {
 		a.links = append(a.links, newLink(l))
 	}
@@ -185,7 +187,7 @@ func (a *Agent) save() error {
 	a.saving.Lock()
 	defer a.saving.Unlock()
 	a.mu.Lock()
-	s := settings{Enabled: a.enabled, Links: []saved{}}
+	s := settings{Enabled: a.enabled, ProjectFolder: a.projects, Links: []saved{}}
 	for _, l := range a.links {
 		s.Links = append(s.Links, l.saved)
 	}
@@ -544,6 +546,18 @@ func (a *Agent) changed() {
 	}
 	for _, l := range a.links {
 		poke(l.sync)
+	}
+}
+
+// tellChanged meminta satu Jentera yang sedang tersambung membaca ulang keterangan komputer
+// ini. linkID kosong berarti semuanya.
+func (a *Agent) tellChanged(linkID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, l := range a.links {
+		if linkID == "" || l.saved.ID == linkID {
+			poke(l.reread)
+		}
 	}
 }
 

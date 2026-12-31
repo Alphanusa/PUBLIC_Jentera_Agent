@@ -27,6 +27,7 @@ type jentera struct {
 	id      string
 	server  *httptest.Server
 	control chan controlState
+	changed chan struct{}
 
 	mu       sync.Mutex
 	login    ssh.Signer
@@ -40,7 +41,7 @@ type jentera struct {
 }
 
 func newJentera(t *testing.T, id string) *jentera {
-	j := &jentera{t: t, id: id, login: newSigner(t), control: make(chan controlState, 100)}
+	j := &jentera{t: t, id: id, login: newSigner(t), control: make(chan controlState, 100), changed: make(chan struct{}, 100)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/servers", j.register)
 	mux.HandleFunc("PUT /v1/servers/{id}/agent-key", j.replace)
@@ -134,7 +135,16 @@ func (j *jentera) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := ssh.NewClient(conn, channels, requests)
-	control := client.HandleChannelOpen(controlChannel)
+	control, changed := client.HandleChannelOpen(controlChannel), client.HandleChannelOpen(changedChannel)
+	go func() {
+		for opening := range changed {
+			if channel, requests, err := opening.Accept(); err == nil {
+				go ssh.DiscardRequests(requests)
+				_ = channel.Close()
+			}
+			j.changed <- struct{}{}
+		}
+	}()
 	go func() {
 		for opening := range control {
 			var c controlState
