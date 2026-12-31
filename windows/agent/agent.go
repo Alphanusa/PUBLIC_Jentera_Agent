@@ -92,6 +92,7 @@ type Link struct {
 	ServerName  string // nama PC ini di Jentera
 	Fingerprint string // dari kunci PC, berbeda untuk setiap Jentera
 	Enabled     bool   // sakelar Jentera ini; sakelar utama ada di Agent.Enabled
+	Profiles    bool   // Jentera ini mengikuti Profile; versi lama selalu memakai login bawaan
 	Status      string
 	Reason      string // kalimat untuk ditampilkan, kosong kalau tidak ada masalah
 	Since       time.Time
@@ -127,12 +128,14 @@ type saved struct {
 	Secret     string `json:"secret"` // nama private key di Secrets
 	Off        bool   `json:"off,omitempty"`
 	Removed    bool   `json:"removed,omitempty"`
+	Profiles   bool   `json:"profiles,omitempty"` // pernah meminta daftar profil
 }
 
 type settings struct {
-	Enabled       bool    `json:"enabled"`
-	ProjectFolder string  `json:"project_folder,omitempty"`
-	Links         []saved `json:"links"`
+	Enabled       bool      `json:"enabled"`
+	ProjectFolder string    `json:"project_folder,omitempty"`
+	Profiles      []Profile `json:"profiles,omitempty"` // dari prioritas tertinggi
+	Links         []saved   `json:"links"`
 }
 
 type Agent struct {
@@ -146,6 +149,7 @@ type Agent struct {
 	ctx       context.Context // nil sebelum Start
 	enabled   bool
 	projects  string // folder project, kosong berarti bawaannya
+	profiles  []Profile
 	links     []*link
 	terminals map[string]*terminal
 	subs      map[chan struct{}]struct{}
@@ -161,7 +165,7 @@ func New(o Options) (*Agent, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	}
-	a := &Agent{o: o, bootID: newID(), terminals: map[string]*terminal{}, subs: map[chan struct{}]struct{}{}}
+	a := &Agent{o: o, bootID: newID(), profiles: ownProfiles(nil), terminals: map[string]*terminal{}, subs: map[chan struct{}]struct{}{}}
 	data, err := os.ReadFile(a.file())
 	if errors.Is(err, os.ErrNotExist) {
 		return a, nil
@@ -173,7 +177,7 @@ func New(o Options) (*Agent, error) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("%s: %w", a.file(), err)
 	}
-	a.enabled, a.projects = s.Enabled, s.ProjectFolder
+	a.enabled, a.projects, a.profiles = s.Enabled, s.ProjectFolder, ownProfiles(s.Profiles)
 	for _, l := range s.Links {
 		a.links = append(a.links, newLink(l))
 	}
@@ -188,6 +192,10 @@ func (a *Agent) save() error {
 	defer a.saving.Unlock()
 	a.mu.Lock()
 	s := settings{Enabled: a.enabled, ProjectFolder: a.projects, Links: []saved{}}
+	for _, p := range a.profiles {
+		p.Links = slices.Clone(p.Links)
+		s.Profiles = append(s.Profiles, p)
+	}
 	for _, l := range a.links {
 		s.Links = append(s.Links, l.saved)
 	}
@@ -457,6 +465,7 @@ func (a *Agent) Unregister(linkID string) error {
 	}
 	a.disconnect(l)
 	a.links = slices.DeleteFunc(a.links, func(other *link) bool { return other == l })
+	a.forgetLink(linkID)
 	a.changed()
 	a.mu.Unlock()
 	a.stopLink(linkID)

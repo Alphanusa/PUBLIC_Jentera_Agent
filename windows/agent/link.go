@@ -51,7 +51,7 @@ func newLink(s saved) *link {
 
 func (l *link) view(enabled bool) Link {
 	v := Link{ID: l.saved.ID, Name: l.saved.Name, Address: l.saved.Address, ServerID: l.saved.ServerID, ServerName: l.saved.ServerName,
-		Enabled: !l.saved.Off, Status: l.status, Reason: l.reason, Since: l.since}
+		Enabled: !l.saved.Off, Profiles: l.saved.Profiles, Status: l.status, Reason: l.reason, Since: l.since}
 	if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(l.saved.PublicKey)); err == nil {
 		v.Fingerprint = ssh.FingerprintSHA256(key)
 	}
