@@ -36,7 +36,7 @@ risks := agent.FindRisks(ctx) // tampilkan peringatannya sebelum menyalakan
 err = a.SetEnabled(true)
 ```
 
-Daftar profil diubah dengan `SaveProfile`, `AllowProfile`, `OrderProfiles`, dan `RemoveProfile`. `Run` menjalankan command di komputer ini dengan cara yang sama seperti untuk Jentera, misalnya untuk memeriksa login sebuah profil.
+Daftar profil diubah dengan `SaveProfile`, `AllowProfile`, `OrderProfiles`, dan `RemoveProfile`. `Run` menjalankan command di komputer ini dengan cara yang sama seperti untuk Jentera, misalnya untuk memeriksa login sebuah profil. Setelah login berubah, panggil `LoginChanged` supaya semua Jentera memeriksanya lagi.
 
 `jentera-admin` harus dibuat dan dipasang bersama aplikasi desktop:
 
