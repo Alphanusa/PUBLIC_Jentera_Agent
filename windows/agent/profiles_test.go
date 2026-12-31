@@ -115,6 +115,12 @@ func TestProfiles(t *testing.T) {
 		t.Errorf("%+v %v", changed, err)
 	}
 
+	for len(rumah.changed) > 0 {
+		<-rumah.changed
+	}
+	p.LoginChanged()
+	hears(rumah, true)
+
 	// Semuanya masih ada setelah aplikasi dibuka lagi.
 	before := p.Profiles()
 	p.stop()

@@ -211,6 +211,10 @@ func (a *Agent) RemoveProfile(id string) error {
 	})
 }
 
+// LoginChanged mengabari semua Jentera bahwa login sebuah profil berubah, supaya mereka
+// memeriksanya lagi.
+func (a *Agent) LoginChanged() { a.tellChanged("") }
+
 // forgetLink mencabut semua izin sebuah Jentera. Butuh a.mu.
 func (a *Agent) forgetLink(linkID string) {
 	for i := range a.profiles {
