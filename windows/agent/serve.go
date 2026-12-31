@@ -204,6 +204,7 @@ func (s *session) exec(ctx context.Context, line string) int {
 	}
 	commands := map[string]func(context.Context, []byte) int{
 		"jentera-info":             s.info,
+		"jentera-ai-profiles":      s.profiles,
 		"jentera-run":              s.run,
 		"jentera-terminal-open":    s.open,
 		"jentera-terminal-attach":  s.attach,

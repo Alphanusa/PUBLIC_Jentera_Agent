@@ -16,6 +16,7 @@ Server Linux tidak memakai package ini. Untuk server, lihat [README utama](../RE
 - Satu komputer bisa terdaftar di beberapa Jentera. Kunci, terminal, dan sakelarnya terpisah, dan satu Jentera tidak bisa melihat terminal milik Jentera lain.
 - Pendaftaran memakai login Jentera yang sudah ada di aplikasi desktop. User butuh izin `server:write`.
 - Komputer punya satu folder project, tempat AI menaruh pekerjaannya, bawaannya `projects` di folder home. Aplikasi desktop menggantinya dengan `SetProjectFolder`, dan semua Jentera yang tersambung langsung membacanya lagi. Ini bukan batas: AI tetap bisa membuka folder lain milik akun itu.
+- Komputer punya daftar profil Codex dan Claude Code, berurutan menurut prioritas. Dua yang pertama ada adalah login bawaan komputer itu, dan profil lain login di folder `.jentera/ai/ID` di home. Setiap profil dipakai hanya oleh Jentera yang diizinkan dengan `AllowProfile`, dan awalnya tidak ada yang diizinkan. Jentera versi lama belum mengenal daftar ini dan selalu memakai login bawaan; `Link.Profiles` membedakannya. Daftar ini bukan batas keamanan: AI di dalam terminal bisa menjalankan program itu sendiri.
 - Orang di depan komputer bisa melihat semua terminal yang dibuka Jentera, mengambil alih, dan menghentikannya.
 
 Protokolnya dijelaskan di `docs/agent-windows.md` di repo backend.
@@ -34,6 +35,8 @@ link, err := a.Register(ctx, "https://jentera.contoh.id", "PC Studio", "", logge
 risks := agent.FindRisks(ctx) // tampilkan peringatannya sebelum menyalakan
 err = a.SetEnabled(true)
 ```
+
+Daftar profil diubah dengan `SaveProfile`, `AllowProfile`, `OrderProfiles`, dan `RemoveProfile`. `Run` menjalankan command di komputer ini dengan cara yang sama seperti untuk Jentera, misalnya untuk memeriksa login sebuah profil.
 
 `jentera-admin` harus dibuat dan dipasang bersama aplikasi desktop:
 
