@@ -26,7 +26,10 @@ const (
 	exitLost        = -1 // tutup channel tanpa exit code: output terbuang, Jentera harus attach lagi
 )
 
-const controlChannel = "jentera-control@jentera"
+const (
+	controlChannel = "jentera-control@jentera"
+	changedChannel = "jentera-changed@jentera"
+)
 
 type size struct{ cols, rows int }
 
@@ -63,8 +66,21 @@ type controlState struct {
 	Rows  int    `json:"rows"`
 }
 
-// announce mengabarkan kendali yang diambil atau dilepas orang di PC, dan ukuran selama
-// ia memegangnya. Satu goroutine untuk tiap koneksi, supaya urutannya terjaga.
+// tell mengabarkan sesuatu lewat channel yang langsung ditutup. Hasilnya false kalau
+// koneksinya putus. Jentera versi lama menolak channel yang belum dikenalnya.
+func tell(conn *ssh.ServerConn, name string, data []byte) bool {
+	channel, requests, err := conn.OpenChannel(name, data)
+	var refused *ssh.OpenChannelError
+	if err == nil {
+		go ssh.DiscardRequests(requests)
+		_ = channel.Close()
+	}
+	return err == nil || errors.As(err, &refused)
+}
+
+// announce mengabarkan perubahan di PC: kendali yang diambil atau dilepas orang di sana,
+// ukuran selama ia memegangnya, dan tellChanged. Satu goroutine untuk tiap koneksi, supaya
+// urutannya terjaga.
 func (a *Agent) announce(ctx context.Context, l *link, conn *ssh.ServerConn) {
 	told := map[string]controlState{}
 	for {
@@ -81,14 +97,8 @@ func (a *Agent) announce(ctx context.Context, l *link, conn *ssh.ServerConn) {
 			if err != nil {
 				continue
 			}
-			channel, requests, err := conn.OpenChannel(controlChannel, data)
-			var refused *ssh.OpenChannelError
-			if err != nil && !errors.As(err, &refused) {
-				return // koneksi putus
-			}
-			if err == nil {
-				go ssh.DiscardRequests(requests)
-				_ = channel.Close()
+			if !tell(conn, controlChannel, data) {
+				return
 			}
 			told[t.id] = now
 		}
@@ -96,6 +106,10 @@ func (a *Agent) announce(ctx context.Context, l *link, conn *ssh.ServerConn) {
 		case <-ctx.Done():
 			return
 		case <-l.sync:
+		case <-l.reread:
+			if !tell(conn, changedChannel, nil) {
+				return
+			}
 		}
 	}
 }
@@ -230,7 +244,7 @@ func (s *session) info(context.Context, []byte) int {
 		}
 	}
 	return s.reply(map[string]any{"agent_version": s.a.o.Version, "hostname": computer, "username": account,
-		"home": toWire(home()), "clock": time.Now().Unix(), "boot_id": s.a.bootID, "tools": tools})
+		"home": toWire(home()), "project_folder": toWire(s.a.ProjectFolder()), "clock": time.Now().Unix(), "boot_id": s.a.bootID, "tools": tools})
 }
 
 // directory memeriksa folder dari Jentera; kosong berarti home.
