@@ -109,7 +109,7 @@ func relay() {
 			}
 			logFile.Write(append(line, '\n'))
 
-			reply := izin.Reply{Approve: true, Signature: izin.Sign(key, line)}
+			reply := izin.Reply{Approve: true, Signature: izin.Sign(key, line, req.Terminal)}
 			switch mode := text("mode"); mode {
 			case "izinkan":
 				check(os.WriteFile(filepath.Join(dir, "last.sig"), []byte(reply.Signature), 0o600))
@@ -118,7 +118,7 @@ func relay() {
 			case "tanpa-tanda-tangan":
 				reply.Signature = ""
 			case "kunci-palsu":
-				reply.Signature = izin.Sign(forged, line)
+				reply.Signature = izin.Sign(forged, line, req.Terminal)
 			case "pakai-ulang":
 				reply.Signature = string(read("last.sig"))
 			case "command-diubah", "server-lain":
@@ -130,7 +130,9 @@ func relay() {
 				}
 				changed, err := json.Marshal(req)
 				check(err)
-				reply.Signature = izin.Sign(key, changed)
+				reply.Signature = izin.Sign(key, changed, req.Terminal)
+			case "jentera-lama": // belum mengenal Terminal
+				reply.Signature = izin.Sign(key, line, false)
 			case "tunda":
 				time.Sleep(4 * time.Second)
 			case "diam":

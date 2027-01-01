@@ -64,7 +64,7 @@ class Uji:
     def requests(self):
         return [json.loads(x) for x in (self.share / "requests.log").read_text().splitlines()]
 
-    def terminal(self, args, answers, timeout=60):
+    def terminal(self, args, answers, timeout=60, prompts=("[y/N]", "[Y/n]"), enter=b"\n"):
         """Menjalankan args di terminal sungguhan dan menjawab setiap pertanyaan."""
         pid, fd = pty.fork()
         if pid == 0:
@@ -80,13 +80,18 @@ class Uji:
             if not data:
                 break
             out += data.decode(errors="replace")
-            if answers and out[seen:].rstrip().endswith(("[y/N]", "[Y/n]")):
+            if answers and out[seen:].rstrip().endswith(prompts):
                 seen = len(out)
-                os.write(fd, answers.pop(0).encode() + b"\n")
+                os.write(fd, answers.pop(0).encode() + enter)
         else:
             os.kill(pid, 9)
             out += "\n(habis waktu)"
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out
+
+    def typed(self, command, *answers, timeout=30, prompt=">>", **kw):
+        """Mengetik command di terminal SSH, lalu menjawab setiap teks yang diakhiri prompt."""
+        return self.terminal(["docker", "exec", "-it", self.ctl, "ssh", "-tt", "-i", "/jentera/login", "-o", "LogLevel=ERROR",
+                              f"jentera@{self.server}", command], answers, timeout, (prompt,), **kw)
 
     def link(self, user="jentera"):
         self.token += 1
@@ -153,6 +158,7 @@ class Uji:
         self.uji_izin()
         self.uji_penolakan()
         self.uji_serangan()
+        self.uji_terminal()
         self.uji_ulang()
 
     def wait_boot(self):
@@ -477,6 +483,52 @@ class Uji:
         r = self.ssh("jentera-sudo id")
         self.ok("permission kunci berubah: izin ditahan", r.returncode == 1 and "ditahan" in r.stdout, r.stdout)
         self.root("chown root /etc/jentera/rumah/izin.pub")
+
+    def uji_terminal(self):
+        print(" Command interaktif dengan -t")
+        self.mode("izinkan")
+        ask = "stty -echo; printf \"Password>>\"; read x; stty echo; echo; echo \"$x\" | tr a-z A-Z; id -u; pwd; umask; env"
+        code, out = self.typed(f"cd /tmp; umask 0; FOO=1 BASH_ENV=/home/jentera/x TERM=xterm-256color jentera-sudo -t sh -c '{ask}; exit 7'", "rahasia")
+        self.ok("program bisa bertanya, dan password tidak tampil", code == 7 and "RAHASIA\r\n0\r\n/\r\n0022" in out
+                and "rahasia" not in out, out)
+        self.ok("environment tetap bersih, kecuali TERM", "TERM=xterm-256color" in out
+                and not any(x in out for x in ("FOO", "BASH_ENV", "SUDO_")), out)
+        req = self.requests()[-1]
+        self.ssh("jentera-sudo id")
+        self.ok("permintaan menyebut terminalnya", req.get("terminal") is True and "terminal" not in self.requests()[-1], req)
+        code, out = self.typed("TERM=../x jentera-sudo -t sh -c 'echo [$TERM]; ls /proc/self/fd | tr \"\\n\" .'")
+        self.ok("TERM yang aneh dibuang, file descriptor tidak bocor", "../x" not in out and "0.1.2.3." in out, out)
+        code, out = self.typed("jentera-sudo -t bash --norc --noediting", "id -u; tty", "exit 5", prompt="#")
+        self.ok("shell root interaktif berjalan", code == 5 and "\r\n0\r\n/dev/pts/" in out and "job control" not in out, out)
+
+        # docker sungguhan tidak ada di container ini.
+        self.root("printf '#!/bin/sh\\ntest -t 0 && echo ADA-TTY || echo TANPA-TTY\\n' > /usr/local/bin/docker; chmod 755 /usr/local/bin/docker")
+        out = [self.typed(f"jentera-sudo docker run {x} ntfy user hash")[1] for x in ("--rm -it", "-d -it", "--rm")]
+        self.ok("docker run -it otomatis memakai terminal", ["ADA-TTY" in x for x in out] == [True, False, False], out)
+        self.ok("docker run -it tanpa terminal: seperti biasa", "TANPA-TTY" in self.ssh("jentera-sudo docker run -it ntfy").stdout)
+        self.root("rm /usr/local/bin/docker")
+
+        n = len(self.requests())
+        r = self.ssh("jentera-sudo -t id")
+        self.ok("-t tanpa terminal ditolak sebelum meminta izin", r.returncode == 2 and len(self.requests()) == n, r.stdout)
+        for name, mode, text in (("ditolak user", "tolak", "ditolak di Jentera"), ("Jentera yang belum mengenal -t", "jentera-lama", "perbarui"),
+                                 ("tanda tangan dari kunci lain", "kunci-palsu", "tidak cocok"), ("izin lama dipakai ulang", "pakai-ulang", "tidak cocok")):
+            self.mode(mode)
+            code, out = self.typed("jentera-sudo -t touch /root/terminal")
+            self.ok(f"-t: {name}", code == 77 and text in out and self.root("test -e /root/terminal").returncode != 0, out)
+
+        self.mode("diam")
+        n = len(self.requests())
+        code, out = self.typed("sh -c \"trap : INT; printf '>>'; jentera-sudo -t touch /root/terminal; echo kode-\\$?\"", "\x03", enter=b"")
+        self.ok("-t: Ctrl+C saat menunggu membatalkan", "kode-77" in out or "kode-130" in out, out)
+        self.mode("izinkan")
+        code, out = self.typed("jentera-sudo -t sh -c 'trap \"echo DITANGKAP\" INT; printf \">>\"; sleep 5; echo lanjut'", "\x03", enter=b"")
+        self.ok("-t: Ctrl+C sampai ke program", "DITANGKAP" in out and "lanjut" in out, out)
+        self.typed("jentera-sudo -t sleep 298", timeout=3)
+        started = self.root("pgrep -xaf 'sleep 298'").returncode == 0
+        sh("docker", "exec", self.ctl, "pkill", "-KILL", "-f", "^ssh -tt")
+        r = self.root("sleep 1; pgrep -xaf 'sleep 298'")
+        self.ok("-t: terminal ditutup menghentikan command root", started and r.returncode == 1, r.stdout)
 
     def uji_ulang(self):
         print(" Menjalankan ulang script")
