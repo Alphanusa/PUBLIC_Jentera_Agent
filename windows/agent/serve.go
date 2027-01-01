@@ -39,7 +39,8 @@ func (s size) valid() bool { return s.cols > 0 && s.cols <= 1000 && s.rows > 0 &
 func (a *Agent) serve(ctx context.Context, l *link, conn *ssh.ServerConn, channels <-chan ssh.NewChannel, requests <-chan *ssh.Request) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go ssh.DiscardRequests(requests) // termasuk menjawab keepalive
+	var global sync.WaitGroup
+	global.Go(func() { a.globals(l, conn, requests) })
 	go a.announce(ctx, l, conn)
 	var sessions sync.WaitGroup
 	for opening := range channels {
@@ -56,6 +57,7 @@ func (a *Agent) serve(ctx context.Context, l *link, conn *ssh.ServerConn, channe
 	}
 	cancel()
 	sessions.Wait()
+	global.Wait() // socket lama harus tertutup sebelum koneksi berikutnya membuka yang baru
 }
 
 // controlState adalah kabar ke Jentera tentang kendali dari PC.
