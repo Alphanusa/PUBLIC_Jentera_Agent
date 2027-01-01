@@ -1,16 +1,24 @@
 // jentera-sudo menjalankan satu command sebagai root setelah user menyetujuinya
 // di Jentera.
 //
-//	jentera-sudo [-r alasan] command [argumen...]
+//	jentera-sudo [-t] [-r alasan] command [argumen...]
+//
+// -t memberi command terminal pemanggil, untuk program yang bertanya atau meminta
+// password. Jentera memperingatkannya di layar izin. docker dan podman dengan -it
+// memakainya otomatis.
 //
 // JENTERA_ID di environment memilih Jentera yang dimintai izin, dan wajib ada kalau
 // server dipakai beberapa Jentera. JENTERA_SESSION ikut dikirim sebagai asal sesi.
 //
 // Program ini dipanggil user biasa, lalu memanggil dirinya sendiri lewat sudo.
-// Bagian user memegang ujung pipe yang menjadi stdin bagian root. Kalau bagian user
-// berhenti karena apa pun, pipe tertutup dan bagian root membatalkan command. Sinyal
-// tidak cukup: sudo lama mengabaikan sinyal dari grup prosesnya sendiri, dan SIGKILL
-// tidak bisa diteruskan.
+// Tanpa -t, bagian user memegang ujung pipe yang menjadi stdin bagian root. Kalau
+// bagian user berhenti karena apa pun, pipe tertutup dan bagian root membatalkan
+// command. Sinyal tidak cukup: sudo lama mengabaikan sinyal dari grup prosesnya
+// sendiri, dan SIGKILL tidak bisa diteruskan.
+//
+// Dengan -t, sudo menggantikan bagian user, lalu command menggantikan bagian root.
+// Jadi Ctrl+C dan terminal yang ditutup sampai ke command seperti pada sudo biasa.
+//
 // Semua yang berasal dari pemanggil (argumen, environment, stdin, folder kerja,
 // socket) dianggap tidak dipercaya.
 package main
@@ -31,18 +39,21 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/alphanusa/public_jentera_agent/izin"
 )
 
 const (
 	self       = "/usr/local/bin/jentera-sudo"
+	sudo       = "/usr/bin/sudo"
 	configDir  = "/etc/jentera"
 	searchPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	maxRequest = 64 << 10
@@ -63,16 +74,23 @@ func main() {
 	}
 	if os.Geteuid() != 0 {
 		// sudo membuang environment, jadi nilainya dikirim sebagai argumen.
-		args := []string{"-j", os.Getenv("JENTERA_ID"), "-s", os.Getenv("JENTERA_SESSION")}
-		os.Exit(runViaSudo(append(args, os.Args[1:]...)))
+		args := append([]string{"-j", os.Getenv("JENTERA_ID"), "-s", os.Getenv("JENTERA_SESSION")}, os.Args[1:]...)
+		if _, _, _, terminal, argv := parseArgs(args); terminal || asksTerminal(argv) && isTerminal(os.Stdin) {
+			err := syscall.Exec(sudo, append([]string{sudo, "-n", self, "-t"}, args...), os.Environ())
+			fail(1, "sudo tidak bisa dijalankan: %v", err)
+		}
+		os.Exit(runViaSudo(args))
+	}
+	jentera, session, reason, terminal, argv := parseArgs(os.Args[1:])
+	if len(argv) == 0 {
+		fail(2, "pemakaian: jentera-sudo [-t] [-r alasan] command [argumen...]")
+	}
+	if terminal && !isTerminal(os.Stdin) {
+		fail(2, "-t hanya bisa dipakai di terminal")
 	}
 	var command cancellable
-	go command.watch()
+	go command.watch(terminal)
 
-	jentera, session, reason, argv := parseArgs(os.Args[1:])
-	if len(argv) == 0 {
-		fail(2, "pemakaian: jentera-sudo [-r alasan] command [argumen...]")
-	}
 	if !validID.MatchString(session) {
 		fail(2, "JENTERA_SESSION tidak valid")
 	}
@@ -124,6 +142,7 @@ func main() {
 		Reason:    reason,
 		SessionID: session,
 		LoginID:   loginID(),
+		Terminal:  terminal,
 	}
 	for _, arg := range argv[1:] {
 		if path := pathIn(arg); path != "" && caller.canChange(path) {
@@ -159,17 +178,20 @@ func main() {
 	if err != nil {
 		fail(exitDenied, "ditolak: Jentera %s sudah dicabut", jentera)
 	}
-	if !izin.Verify(key, line, reply.Signature) {
+	if terminal && izin.Verify(key, line, false, reply.Signature) {
+		fail(exitDenied, "ditolak: Jentera %s belum mengenal -t, jadi perbarui dulu", jentera)
+	}
+	if !izin.Verify(key, line, terminal, reply.Signature) {
 		fail(exitDenied, "ditolak: tanda tangan izin tidak cocok dengan command ini")
 	}
 	if !time.Now().Before(deadline) {
 		fail(exitDenied, "ditolak: izin kedaluwarsa")
 	}
-	os.Exit(command.run(exe, argv))
+	os.Exit(command.run(exe, argv, terminal))
 }
 
 func runViaSudo(args []string) int {
-	cmd := exec.Command("/usr/bin/sudo", append([]string{"-n", self}, args...)...)
+	cmd := exec.Command(sudo, append([]string{"-n", self}, args...)...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if _, err := cmd.StdinPipe(); err != nil {
 		fail(1, "%v", err)
@@ -220,7 +242,7 @@ func loginID() string {
 	return ""
 }
 
-func parseArgs(args []string) (jentera, session, reason string, argv []string) {
+func parseArgs(args []string) (jentera, session, reason string, terminal bool, argv []string) {
 	for len(args) >= 2 {
 		switch args[0] {
 		case "-j":
@@ -229,14 +251,34 @@ func parseArgs(args []string) (jentera, session, reason string, argv []string) {
 			session = args[1]
 		case "-r":
 			reason = args[1]
+		case "-t":
+			terminal = true
+			args = args[1:]
+			continue
 		case "--":
-			return jentera, session, reason, args[1:]
+			return jentera, session, reason, terminal, args[1:]
 		default:
-			return jentera, session, reason, args
+			return jentera, session, reason, terminal, args
 		}
 		args = args[2:]
 	}
-	return jentera, session, reason, args
+	return jentera, session, reason, terminal, args
+}
+
+// asksTerminal mengenali docker run -it dan sejenisnya, yang selalu gagal tanpa
+// terminal. Dengan -d docker tidak memakai terminal pemanggil.
+func asksTerminal(argv []string) bool {
+	if len(argv) == 0 || !slices.Contains([]string{"docker", "podman"}, filepath.Base(argv[0])) {
+		return false
+	}
+	return (slices.Contains(argv, "-it") || slices.Contains(argv, "-ti")) &&
+		!slices.Contains(argv, "-d") && !slices.Contains(argv, "--detach")
+}
+
+func isTerminal(f *os.File) bool {
+	var state syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&state)))
+	return errno == 0
 }
 
 // ask mengirim permintaan dan menunggu jawaban sampai deadline. Jika koneksi ke
@@ -289,13 +331,15 @@ type cancellable struct {
 	pid int // 0 selama command belum dijalankan
 }
 
-func (c *cancellable) watch() {
+func (c *cancellable) watch(terminal bool) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
-	go func() {
-		io.Copy(io.Discard, os.Stdin)
-		signals <- syscall.SIGTERM
-	}()
+	if !terminal { // dengan terminal, isi stdin milik command
+		go func() {
+			io.Copy(io.Discard, os.Stdin)
+			signals <- syscall.SIGTERM
+		}()
+	}
 	for range signals {
 		c.mu.Lock()
 		if c.pid == 0 {
@@ -306,8 +350,11 @@ func (c *cancellable) watch() {
 	}
 }
 
-// run menjalankan command dengan lingkungan yang tidak bisa dipengaruhi pemanggil.
-func (c *cancellable) run(exe string, argv []string) int {
+var validTerm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+
+// run menjalankan command dengan lingkungan yang tidak bisa dipengaruhi pemanggil,
+// kecuali terminalnya kalau itu ikut disetujui.
+func (c *cancellable) run(exe string, argv []string, terminal bool) int {
 	// Limit warisan bisa memotong tulisan atau menghentikan command di tengah jalan.
 	unlimited := &syscall.Rlimit{Cur: ^uint64(0), Max: ^uint64(0)}
 	for _, resource := range []int{syscall.RLIMIT_FSIZE, syscall.RLIMIT_CPU, syscall.RLIMIT_DATA, syscall.RLIMIT_AS} {
@@ -317,10 +364,22 @@ func (c *cancellable) run(exe string, argv []string) int {
 	}
 	syscall.Umask(0o022)
 
+	env := []string{"PATH=" + searchPath, "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/sh", "LANG=C.UTF-8"}
+	if terminal {
+		if term := os.Getenv("TERM"); validTerm.MatchString(term) {
+			env = append(env, "TERM="+term)
+		}
+		if err := os.Chdir("/"); err != nil {
+			fail(1, "%v", err)
+		}
+		c.mu.Lock() // pembatalan sudah terlambat
+		fail(1, "%v", syscall.Exec(exe, argv, env))
+	}
+
 	cmd := exec.Command(exe)
 	cmd.Args = argv
 	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=" + searchPath, "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/sh", "LANG=C.UTF-8"}
+	cmd.Env = env
 	// Stdin kosong, karena isinya tidak ikut disetujui. Output lewat pipe dan
 	// Setsid melepas terminal, supaya pemanggil tidak bisa mengetik ke program root,
 	// misalnya ke shell yang dibuka dari less.

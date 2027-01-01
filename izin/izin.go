@@ -16,6 +16,10 @@ import (
 // context memisahkan tanda tangan izin dari pemakaian lain kunci yang sama.
 const context = "jentera-izin-sudo-v1\n"
 
+// contextTerminal dipakai untuk permintaan dengan Terminal. Jentera yang belum mengenal
+// field itu tidak bisa memperingatkan user-nya, jadi tanda tangannya tidak boleh cocok.
+const contextTerminal = "jentera-izin-sudo-terminal-v1\n"
+
 // Request berisi semua hal yang menentukan apa yang akan dijalankan.
 //
 // Satu server bisa dipakai beberapa Jentera dengan versi berbeda, sedangkan
@@ -44,6 +48,11 @@ type Request struct {
 	// izin diberikan. Ini peringatan untuk layar izin, bukan batas keamanan:
 	// path di dalam teks `bash -c` tidak terdeteksi.
 	WritableArgs []string `json:"writable_args,omitempty"`
+	// Terminal berarti command memegang terminal User. Siapa pun yang bisa mengetik di
+	// terminal itu, termasuk AI, memberi input ke program root sampai programnya
+	// selesai. Kalau programnya bisa membuka shell, itu sama dengan akses root penuh.
+	// Layar izin harus memperingatkannya, dan izin permanen tidak boleh menjawabnya.
+	Terminal bool `json:"terminal,omitempty"`
 }
 
 type Reply struct {
@@ -51,13 +60,15 @@ type Reply struct {
 	Signature string `json:"signature,omitempty"`
 }
 
-func Sign(key ed25519.PrivateKey, request []byte) string {
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(key, message(request)))
+// Sign menandatangani permintaan. terminal adalah Request.Terminal dari permintaan itu,
+// dan hanya boleh true kalau user sudah diberi tahu.
+func Sign(key ed25519.PrivateKey, request []byte, terminal bool) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(key, message(request, terminal)))
 }
 
-func Verify(key ed25519.PublicKey, request []byte, signature string) bool {
+func Verify(key ed25519.PublicKey, request []byte, terminal bool, signature string) bool {
 	sig, err := base64.StdEncoding.DecodeString(signature)
-	return err == nil && ed25519.Verify(key, message(request), sig)
+	return err == nil && ed25519.Verify(key, message(request, terminal), sig)
 }
 
 // ParsePublicKey membaca isi /etc/jentera/ID/izin.pub: 32 byte Ed25519 dalam base64.
@@ -69,6 +80,9 @@ func ParsePublicKey(text string) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-func message(request []byte) []byte {
+func message(request []byte, terminal bool) []byte {
+	if terminal {
+		return append([]byte(contextTerminal), request...)
+	}
 	return append([]byte(context), request...)
 }
